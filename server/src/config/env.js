@@ -46,6 +46,16 @@ export function loadEnv({ requireDb = true } = {}) {
     throw new Error(`Invalid PORT value "${process.env.PORT}". Expected an integer between 1 and 65535.`);
   }
 
+  const parsedInterval = Number.parseInt(process.env.SIMULATOR_INTERVAL_MS ?? '2500', 10);
+  if (!Number.isInteger(parsedInterval) || parsedInterval < 200 || parsedInterval > 60000) {
+    throw new Error(
+      `Invalid SIMULATOR_INTERVAL_MS value "${process.env.SIMULATOR_INTERVAL_MS}". Expected an integer between 200 and 60000.`
+    );
+  }
+
+  const rawAutostart = process.env.DEMO_MATCH_AUTOSTART?.trim().toLowerCase();
+  const demoMatchAutostart = rawAutostart !== 'false' && rawAutostart !== '0';
+
   const nodeEnv = process.env.NODE_ENV?.trim() || 'development';
   // Prefer CORS_ORIGIN (spec requirement) and fall back to CLIENT_ORIGIN alias.
   const rawCors = process.env.CORS_ORIGIN ?? process.env.CLIENT_ORIGIN ?? 'http://localhost:5173';
@@ -58,6 +68,8 @@ export function loadEnv({ requireDb = true } = {}) {
     jwtSecret: process.env.JWT_SECRET.trim(),
     jwtExpiresIn: process.env.JWT_EXPIRES_IN?.trim() || '7d',
     corsOrigins: parseOrigins(rawCors),
+    simulatorIntervalMs: parsedInterval,
+    demoMatchAutostart,
     geminiApiKey: process.env.GEMINI_API_KEY?.trim() || '',
     redisUrl: process.env.REDIS_URL?.trim() || '',
   });

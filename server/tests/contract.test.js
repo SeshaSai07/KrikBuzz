@@ -108,10 +108,10 @@ test('GET /api/health returns exact { status: "ok" } contract and security heade
   assert.equal(res.headers.get('x-powered-by'), null);
 });
 
-test('GET /api/matches returns { matches: [...] } including always-live "demo" match', async (t) => {
+test('GET /api/matches returns { matches: [...] } including always-live "demo" match with computed scoreboard', async (t) => {
   const srv = await startTestServer({
     userRepo: createInMemoryUserRepo(),
-    matchRepo: createInMemoryMatchRepo({ matches: sampleMatches }),
+    matchRepo: createInMemoryMatchRepo({ matches: sampleMatches, balls: sampleBalls }),
   });
   t.after(() => srv.close());
 
@@ -123,7 +123,10 @@ test('GET /api/matches returns { matches: [...] } including always-live "demo" m
   assert.equal(body.matches[0].id, 'demo');
   assert.equal(body.matches[0].matchId, 'demo');
   assert.equal(body.matches[0].status, 'live');
-  assert.ok(body.matches[0].scoreboard);
+  assert.equal(body.matches[0].scoreboard.runs, 5); // 0 + 1 + 4
+  assert.equal(body.matches[0].scoreboard.legalBalls, 3);
+  assert.equal(body.matches[0].scoreboard.overs, '0.3');
+  assert.equal(body.matches[0].scoreboard.runRate, 10);
 });
 
 test('GET /api/matches/:id/balls returns ordered balls strictly greater than since (default 0)', async (t) => {
@@ -154,6 +157,38 @@ test('GET /api/matches/:id/balls returns ordered balls strictly greater than sin
   // Invalid since value rejected cleanly
   const badRes = await fetch(`${srv.baseUrl}/api/matches/demo/balls?since=-5`);
   assert.equal(badRes.status, 400);
+
+  // Overflowing integer rejected cleanly
+  const overflowRes = await fetch(
+    `${srv.baseUrl}/api/matches/demo/balls?since=99999999999999999999999`
+  );
+  assert.equal(overflowRes.status, 400);
+});
+
+test('GET /api/matches uses latest active ball innings even if match.currentInnings lags behind', async (t) => {
+  const laggingMatch = [
+    {
+      ...sampleMatches[0],
+      currentInnings: 1, // intentionally stale while innings 2 ball is already committed
+    },
+  ];
+  const ballsWithInnings2 = [
+    { ...sampleBalls[1], seq: 1, innings: 1, runs: 6, totalRuns: 6 },
+    { ...sampleBalls[2], seq: 2, innings: 2, runs: 4, totalRuns: 4 },
+  ];
+  const srv = await startTestServer({
+    userRepo: createInMemoryUserRepo(),
+    matchRepo: createInMemoryMatchRepo({ matches: laggingMatch, balls: ballsWithInnings2 }),
+  });
+  t.after(() => srv.close());
+
+  const res = await fetch(`${srv.baseUrl}/api/matches`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.matches[0].currentInnings, 2);
+  assert.equal(body.matches[0].scoreboard.innings, 2);
+  assert.equal(body.matches[0].scoreboard.runs, 4);
+  assert.equal(body.matches[0].scoreboard.overs, '0.1');
 });
 
 test('CORS allows configured origin and omits header for disallowed origin', async (t) => {

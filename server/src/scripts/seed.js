@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { loadEnv } from '../config/env.js';
 import { connectDB, disconnectDB } from '../config/db.js';
-import { Match, User } from '../models/index.js';
+import { Ball, ChatMessage, Match, Prediction, User } from '../models/index.js';
 
 const BCRYPT_SALT_ROUNDS = 10;
 
@@ -82,8 +82,14 @@ async function runSeed() {
   await connectDB(env.mongoUri);
 
   try {
-    // Ensure indexes exist before upserting records.
-    await Promise.all([Match.syncIndexes(), User.syncIndexes()]);
+    // Ensure all Day 1 integrity indexes exist immediately in MongoDB before upserting records.
+    await Promise.all([
+      User.syncIndexes(),
+      Match.syncIndexes(),
+      Ball.syncIndexes(),
+      Prediction.syncIndexes(),
+      ChatMessage.syncIndexes(),
+    ]);
 
     await ensureDemoMatch();
     for (const account of accounts) {

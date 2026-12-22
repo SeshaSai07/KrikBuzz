@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { Match } from '../models/Match.js';
 import { Ball } from '../models/Ball.js';
 import { requireRole } from '../middleware/roles.js';
+import { computeScoreboard, getActiveCycleBalls } from '../services/scoreboard.js';
 
-function formatMatch(match) {
+function formatMatch(match, scoreboard) {
   const plain = typeof match.toJSON === 'function' ? match.toJSON() : { ...match };
   const matchId = plain.matchId ?? plain.id;
+  const computed = scoreboard ?? plain.scoreboard ?? computeScoreboard([], plain.currentInnings ?? 1);
 
   return {
     id: matchId,
@@ -14,17 +16,11 @@ function formatMatch(match) {
     teamA: plain.teamA,
     teamB: plain.teamB,
     status: plain.status,
-    currentInnings: plain.currentInnings,
-    currentOver: plain.currentOver,
-    lastSeq: plain.lastSeq,
+    currentInnings: computed.innings ?? plain.currentInnings,
+    currentOver: computed.currentOver ?? plain.currentOver,
+    lastSeq: Math.max(Number(plain.lastSeq ?? 0), Number(computed.lastSeq ?? 0)),
     oversLimit: plain.oversLimit,
-    // Day 1 scoreboard summary stub; Day 2 will compute live totals from Ball records.
-    scoreboard: plain.scoreboard ?? {
-      runs: 0,
-      wickets: 0,
-      overs: `${plain.currentOver ?? 0}.0`,
-      runRate: 0,
-    },
+    scoreboard: computed,
   };
 }
 
@@ -43,7 +39,8 @@ function parseSinceParam(rawSince) {
   if (!/^\d+$/.test(str)) {
     return null;
   }
-  return Number.parseInt(str, 10);
+  const parsed = Number.parseInt(str, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
 /**
@@ -62,17 +59,35 @@ export function createMongooseMatchRepo(MatchModel = Match, BallModel = Ball) {
   };
 }
 
+const VALID_SIMULATE_ACTIONS = new Set(['step', 'start', 'stop', 'status']);
+
 export function createMatchesRouter({
   requireAuth,
   matchRepo = createMongooseMatchRepo(),
+  simulator = null,
 }) {
   const router = Router();
 
-  // Public: returns all matches including the always-live "demo" match.
+  // Public: returns all matches including the always-live "demo" match and computed scoreboard snapshot.
   router.get('/', async (_req, res, next) => {
     try {
       const matches = await matchRepo.listMatches();
-      return res.status(200).json({ matches: matches.map(formatMatch) });
+      const enriched = await Promise.all(
+        matches.map(async (match) => {
+          const matchId = match.matchId ?? match.id;
+          const balls = await matchRepo.findBallsSince(matchId, 0);
+          const activeBalls = getActiveCycleBalls(balls);
+          // Prefer latest persisted ball's innings to stay accurate during brief Match.updateOne windows.
+          const latestInnings =
+            activeBalls.length > 0 ? activeBalls[activeBalls.length - 1]?.innings : undefined;
+          const innings = latestInnings === 2 || latestInnings === 1
+            ? latestInnings
+            : match.currentInnings === 2 ? 2 : 1;
+          const scoreboard = computeScoreboard(balls, innings);
+          return formatMatch(match, scoreboard);
+        })
+      );
+      return res.status(200).json({ matches: enriched });
     } catch (error) {
       return next(error);
     }
@@ -93,17 +108,58 @@ export function createMatchesRouter({
     }
   });
 
-  // Admin-only trigger (401 unauthenticated, 403 fan). Day 1 stub; Day 2 wires simulator loop + /ws.
-  router.post('/:id/simulate', requireAuth, requireRole('admin'), (req, res) => {
-    return res.status(200).json({
-      status: 'stub',
-      matchId: req.params.id,
-      message: 'Admin simulate route verified (Day 1 stub). Ball simulator loop and /ws fan-out are deferred to Day 2.',
-      requestedBy: {
-        id: req.user.id,
-        role: req.user.role,
-      },
-    });
+  // Admin-only trigger (401 unauthenticated, 403 fan).
+  // Supports optional { action: "step" | "start" | "stop" | "status", intervalMs }.
+  router.post('/:id/simulate', requireAuth, requireRole('admin'), async (req, res, next) => {
+    const matchId = req.params.id;
+    const requestedBy = { id: req.user.id, role: req.user.role };
+    const rawAction = req.body?.action;
+    const action = rawAction === undefined ? 'step' : String(rawAction).trim().toLowerCase();
+
+    if (!VALID_SIMULATE_ACTIONS.has(action)) {
+      return res.status(400).json({
+        error: 'Invalid simulate action. Expected one of: step, start, stop, status',
+      });
+    }
+
+    if (!simulator) {
+      return res.status(200).json({
+        status: 'stub',
+        matchId,
+        message: 'Admin simulate route verified (no simulator instance attached).',
+        requestedBy,
+      });
+    }
+
+    try {
+      if (action === 'start') {
+        const status = simulator.start(matchId, req.body?.intervalMs);
+        return res.status(200).json({ status: 'started', matchId, simulator: status, requestedBy });
+      }
+
+      if (action === 'stop') {
+        const status = simulator.stop(matchId);
+        return res.status(200).json({ status: 'stopped', matchId, simulator: status, requestedBy });
+      }
+
+      if (action === 'status') {
+        const status = simulator.getStatus(matchId);
+        return res.status(200).json({ status: 'ok', matchId, simulator: status, requestedBy });
+      }
+
+      const result = await simulator.step(matchId);
+      return res.status(200).json({
+        status: 'stepped',
+        matchId,
+        seq: result.seq,
+        ball: result.ball,
+        scoreboard: result.scoreboard,
+        simulator: simulator.getStatus(matchId),
+        requestedBy,
+      });
+    } catch (error) {
+      return next(error);
+    }
   });
 
   return router;

@@ -44,6 +44,7 @@ export function createApp({
   isProduction = process.env.NODE_ENV === 'production',
   userRepo,
   matchRepo,
+  simulator = null,
   logger = console,
 } = {}) {
   const effectiveJwtSecret = jwtSecret || process.env.JWT_SECRET?.trim();
@@ -60,10 +61,10 @@ export function createApp({
 
   const requireAuth = createRequireAuth(effectiveJwtSecret);
 
-  // Day 1 REST API contract routes
+  // Day 1 & Day 2 REST API contract routes
   app.use('/api/health', createHealthRouter());
   app.use('/api/auth', createAuthRouter({ jwtSecret: effectiveJwtSecret, jwtExpiresIn, userRepo }));
-  app.use('/api/matches', createMatchesRouter({ requireAuth, matchRepo }));
+  app.use('/api/matches', createMatchesRouter({ requireAuth, matchRepo, simulator }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler({ isProduction, logger }));
