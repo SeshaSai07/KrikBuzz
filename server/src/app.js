@@ -6,6 +6,9 @@ import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.j
 import { createHealthRouter } from './routes/health.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createMatchesRouter } from './routes/matches.js';
+import { createPredictionsRouter } from './routes/predictions.js';
+import { createChatRouter } from './routes/chat.js';
+import { createAskRouter } from './routes/ask.js';
 
 function buildCorsOptions(corsOrigins) {
   const allowed = Array.isArray(corsOrigins)
@@ -44,6 +47,12 @@ export function createApp({
   isProduction = process.env.NODE_ENV === 'production',
   userRepo,
   matchRepo,
+  predictionRepo,
+  scoringService,
+  chatRepo,
+  chatRateLimiter,
+  aiService,
+  onChatMessage,
   simulator = null,
   logger = console,
 } = {}) {
@@ -61,10 +70,19 @@ export function createApp({
 
   const requireAuth = createRequireAuth(effectiveJwtSecret);
 
-  // Day 1 & Day 2 REST API contract routes
+  // Day 1, Day 2 & Day 3 REST API contract routes
   app.use('/api/health', createHealthRouter());
   app.use('/api/auth', createAuthRouter({ jwtSecret: effectiveJwtSecret, jwtExpiresIn, userRepo }));
   app.use('/api/matches', createMatchesRouter({ requireAuth, matchRepo, simulator }));
+  app.use(
+    '/api/matches',
+    createPredictionsRouter({ requireAuth, matchRepo, predictionRepo, scoringService })
+  );
+  app.use(
+    '/api/matches',
+    createChatRouter({ requireAuth, chatRateLimiter, aiService, chatRepo, onChatMessage })
+  );
+  app.use('/api/matches', createAskRouter({ matchRepo, aiService }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler({ isProduction, logger }));

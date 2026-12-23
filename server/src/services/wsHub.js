@@ -252,6 +252,57 @@ export function createWsHub(httpServer, options = {}) {
     return delivered;
   }
 
+  function broadcastEvent(matchId, eventFrame) {
+    const room = rooms.get(matchId);
+    if (!room || room.size === 0) {
+      return 0;
+    }
+
+    const serialized = JSON.stringify(eventFrame);
+    let delivered = 0;
+    for (const clientState of [...room]) {
+      if (clientState.closed || clientState.ws.readyState !== WebSocket.OPEN) {
+        continue;
+      }
+      try {
+        clientState.ws.send(serialized, (err) => {
+          if (err) {
+            removeClient(clientState);
+          }
+        });
+        delivered += 1;
+      } catch {
+        removeClient(clientState);
+      }
+    }
+    return delivered;
+  }
+
+  function broadcastChat(matchId, message) {
+    return broadcastEvent(matchId, {
+      type: 'chat',
+      matchId,
+      message,
+    });
+  }
+
+  function broadcastLeaderboard(matchId, leaderboard) {
+    return broadcastEvent(matchId, {
+      type: 'leaderboard',
+      matchId,
+      leaderboard,
+    });
+  }
+
+  function broadcastCommentary(matchId, seq, commentary) {
+    return broadcastEvent(matchId, {
+      type: 'commentary',
+      matchId,
+      seq,
+      commentary,
+    });
+  }
+
   /**
    * G1 scaling hook: defaults to local in-memory room fan-out.
    * On Day 5, a Redis Pub/Sub publisher can be injected here without altering rooms logic.
@@ -292,6 +343,9 @@ export function createWsHub(httpServer, options = {}) {
 
   return {
     broadcastBall,
+    broadcastChat,
+    broadcastLeaderboard,
+    broadcastCommentary,
     publishBall,
     getStats,
     close,

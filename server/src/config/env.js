@@ -71,6 +71,7 @@ export function loadEnv({ requireDb = true } = {}) {
     simulatorIntervalMs: parsedInterval,
     demoMatchAutostart,
     geminiApiKey: process.env.GEMINI_API_KEY?.trim() || '',
+    geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
     redisUrl: process.env.REDIS_URL?.trim() || '',
   });
 }

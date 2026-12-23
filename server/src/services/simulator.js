@@ -178,12 +178,20 @@ export function createMongooseSimulatorStore(MatchModel = Match, BallModel = Bal
         { $set: { status, currentInnings, currentOver } }
       ).exec();
     },
+    async updateBallCommentary(matchId, seq, commentary) {
+      await BallModel.updateOne(
+        { matchId, seq },
+        { $set: { commentary } }
+      ).exec();
+    },
   };
 }
 
 export function createSimulator({
   store = createMongooseSimulatorStore(),
   onBall = () => {},
+  onOverComplete = null,
+  onCommentaryRequest = null,
   defaultIntervalMs = DEFAULT_INTERVAL_MS,
   outcomePicker = pickOutcome,
   rng = Math.random,
@@ -262,6 +270,28 @@ export function createSimulator({
 
       // Sub-second fan-out: never await external network/LLM calls before emitting.
       onBall(matchId, wirePayload);
+
+      // Trigger idempotent over scoring asynchronously on the 6th legal delivery of an over.
+      const completedOver =
+        savedBall.isLegal === true && scoreboard.ballInOver === 0 && scoreboard.legalBalls > 0;
+      if (completedOver && typeof onOverComplete === 'function') {
+        void Promise.resolve(onOverComplete(matchId, savedBall.innings, savedBall.over)).catch(
+          (err) => {
+            logger.error(
+              `[simulator] Over scoring hook failed for "${matchId}" (${savedBall.innings}.${savedBall.over}): ${err.message}`
+            );
+          }
+        );
+      }
+
+      // Fire-and-forget AI commentary generation strictly AFTER ball fan-out.
+      if (typeof onCommentaryRequest === 'function') {
+        void Promise.resolve(onCommentaryRequest(matchId, savedBall)).catch((err) => {
+          logger.error(
+            `[simulator] Async commentary hook failed for "${matchId}" seq=${savedBall.seq}: ${err.message}`
+          );
+        });
+      }
 
       loop.lastError = null;
       return { ball: savedBall, scoreboard, seq: savedBall.seq };

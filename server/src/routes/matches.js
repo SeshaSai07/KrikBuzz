@@ -51,6 +51,9 @@ export function createMongooseMatchRepo(MatchModel = Match, BallModel = Ball) {
     async listMatches() {
       return MatchModel.find({}).sort({ createdAt: 1 }).exec();
     },
+    async findMatchById(matchId) {
+      return MatchModel.findOne({ matchId }).lean();
+    },
     async findBallsSince(matchId, since) {
       return BallModel.find({ matchId, seq: { $gt: since } })
         .sort({ seq: 1 })
