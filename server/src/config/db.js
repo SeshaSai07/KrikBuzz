@@ -15,20 +15,26 @@ export async function connectDB(mongoUri, options = {}) {
   const {
     maxRetries = DEFAULT_MAX_RETRIES,
     retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    allowOffline = false,
     logger = console,
   } = options;
 
+  mongoose.set('strictQuery', true);
+  mongoose.set('bufferCommands', false);
+
   if (!mongoUri || !mongoUri.trim()) {
+    if (allowOffline) {
+      logger.warn('[db] MONGO_URI not configured — using in-memory store');
+      return null;
+    }
     throw new Error('connectDB requires a non-empty mongoUri.');
   }
-
-  mongoose.set('strictQuery', true);
 
   let lastError;
   for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
     try {
       await mongoose.connect(mongoUri, {
-        serverSelectionTimeoutMS: 10000,
+        serverSelectionTimeoutMS: 5000,
       });
       logger.log(`[db] Connected to MongoDB (db: ${mongoose.connection.name})`);
       return mongoose.connection;
@@ -41,6 +47,11 @@ export async function connectDB(mongoUri, options = {}) {
         await sleep(retryDelayMs);
       }
     }
+  }
+
+  if (allowOffline) {
+    logger.warn('[db] MongoDB not connected — falling back to in-memory store');
+    return null;
   }
 
   throw lastError;

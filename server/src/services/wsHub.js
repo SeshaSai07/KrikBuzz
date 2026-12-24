@@ -303,6 +303,14 @@ export function createWsHub(httpServer, options = {}) {
     });
   }
 
+  function broadcastLiveUpdate(matchId, update) {
+    return broadcastEvent(matchId, {
+      type: 'live_update',
+      matchId,
+      update,
+    });
+  }
+
   /**
    * G1 scaling hook: defaults to local in-memory room fan-out.
    * On Day 5, a Redis Pub/Sub publisher can be injected here without altering rooms logic.
@@ -346,6 +354,7 @@ export function createWsHub(httpServer, options = {}) {
     broadcastChat,
     broadcastLeaderboard,
     broadcastCommentary,
+    broadcastLiveUpdate,
     publishBall,
     getStats,
     close,

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -9,13 +12,18 @@ import { createMatchesRouter } from './routes/matches.js';
 import { createPredictionsRouter } from './routes/predictions.js';
 import { createChatRouter } from './routes/chat.js';
 import { createAskRouter } from './routes/ask.js';
+import { createLiveUpdatesRouter } from './routes/liveUpdates.js';
+
+function normalizeOrigin(origin) {
+  return String(origin || '').trim().replace(/\/+$/, '');
+}
 
 function buildCorsOptions(corsOrigins) {
   const allowed = Array.isArray(corsOrigins)
-    ? corsOrigins
+    ? corsOrigins.map(normalizeOrigin).filter(Boolean)
     : String(corsOrigins || 'http://localhost:5173')
         .split(',')
-        .map((o) => o.trim())
+        .map(normalizeOrigin)
         .filter(Boolean);
 
   const allowAll = allowed.includes('*');
@@ -24,7 +32,7 @@ function buildCorsOptions(corsOrigins) {
   return {
     origin(origin, callback) {
       // Allow non-browser requests (curl, UptimeRobot, automated API clients).
-      if (!origin || allowAll || allowedSet.has(origin)) {
+      if (!origin || allowAll || allowedSet.has(normalizeOrigin(origin))) {
         return callback(null, true);
       }
       return callback(null, false);
@@ -32,6 +40,8 @@ function buildCorsOptions(corsOrigins) {
     credentials: !allowAll,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
+    exposedHeaders: ['Retry-After'],
+    optionsSuccessStatus: 204,
   };
 }
 
@@ -53,6 +63,8 @@ export function createApp({
   chatRateLimiter,
   aiService,
   onChatMessage,
+  liveUpdatesStore,
+  onLiveUpdate,
   simulator = null,
   logger = console,
 } = {}) {
@@ -62,13 +74,42 @@ export function createApp({
   }
 
   const app = express();
+  const corsOptions = buildCorsOptions(corsOrigins);
 
   app.disable('x-powered-by');
-  app.use(helmet());
-  app.use(cors(buildCorsOptions(corsOrigins)));
+  app.use(helmet({ frameguard: false, contentSecurityPolicy: false }));
+  app.use(cors(corsOptions));
+  app.options('*', cors(corsOptions));
   app.use(express.json({ limit: '1mb' }));
 
   const requireAuth = createRequireAuth(effectiveJwtSecret);
+
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const clientDistDir = path.resolve(__dirname, '../../client/dist');
+  const clientIndexHtml = path.join(clientDistDir, 'index.html');
+  const hasClientBuild = fs.existsSync(clientIndexHtml);
+
+  if (!hasClientBuild) {
+    app.get('/', (_req, res) => {
+      res.status(200).json({
+        service: 'Krikbuzz Live API',
+        status: 'ok',
+        websocket: '/ws?matchId=demo&since=0',
+        endpoints: [
+          'GET /api/health',
+          'POST /api/auth/signup',
+          'POST /api/auth/login',
+          'GET /api/matches',
+          'GET /api/matches/:id/balls?since=<seq>',
+          'POST /api/matches/:id/simulate',
+          'POST /api/matches/:id/predictions',
+          'GET /api/matches/:id/leaderboard',
+          'POST /api/matches/:id/chat',
+          'POST /api/matches/:id/ask',
+        ],
+      });
+    });
+  }
 
   // Day 1, Day 2 & Day 3 REST API contract routes
   app.use('/api/health', createHealthRouter());
@@ -83,6 +124,17 @@ export function createApp({
     createChatRouter({ requireAuth, chatRateLimiter, aiService, chatRepo, onChatMessage })
   );
   app.use('/api/matches', createAskRouter({ matchRepo, aiService }));
+  app.use(
+    '/api/matches',
+    createLiveUpdatesRouter({ matchRepo, aiService, liveUpdatesStore, onLiveUpdate })
+  );
+
+  if (hasClientBuild) {
+    app.use(express.static(clientDistDir));
+    app.get(/^\/(?!api(?:\/|$)|ws(?:\/|$)).*/, (_req, res) => {
+      res.sendFile(clientIndexHtml);
+    });
+  }
 
   app.use(notFoundHandler);
   app.use(createErrorHandler({ isProduction, logger }));

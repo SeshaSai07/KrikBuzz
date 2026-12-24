@@ -1,0 +1,6 @@
+{
+  "name": "Krikbuzz Live",
+  "description": "Real-time cricket match centre backend with WebSocket ball replay, live match simulator, over predictions, moderated fan chat, and grounded match Q&A.",
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"],
+  "requestFramePermissions": []
+}

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
@@ -13,11 +14,11 @@ dotenv.config({ path: serverEnvPath });
 
 function parseOrigins(rawOrigins) {
   if (!rawOrigins || !rawOrigins.trim()) {
-    return ['http://localhost:5173'];
+    return ['http://localhost:3000', 'http://localhost:5173'];
   }
   return rawOrigins
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 }
 
@@ -25,12 +26,15 @@ function parseOrigins(rawOrigins) {
  * Loads and validates environment configuration.
  * Fails fast with clear messages when required variables are missing.
  */
-export function loadEnv({ requireDb = true } = {}) {
+export function loadEnv({ requireDb = true, allowMissingSecrets = false } = {}) {
+  const nodeEnv = process.env.NODE_ENV?.trim() || 'development';
+  const isProduction = nodeEnv === 'production';
+
   const missing = [];
   if (requireDb && !process.env.MONGO_URI?.trim()) {
     missing.push('MONGO_URI');
   }
-  if (!process.env.JWT_SECRET?.trim()) {
+  if (!process.env.JWT_SECRET?.trim() && (!allowMissingSecrets || isProduction)) {
     missing.push('JWT_SECRET');
   }
 
@@ -41,7 +45,15 @@ export function loadEnv({ requireDb = true } = {}) {
     );
   }
 
-  const parsedPort = Number.parseInt(process.env.PORT ?? '5000', 10);
+  let jwtSecret = process.env.JWT_SECRET?.trim() || '';
+  if (!jwtSecret) {
+    jwtSecret = crypto.randomBytes(32).toString('hex');
+    console.warn(
+      '[env] JWT_SECRET not set — generated an ephemeral runtime secret for non-production mode.'
+    );
+  }
+
+  const parsedPort = Number.parseInt(process.env.PORT ?? '3000', 10);
   if (!Number.isInteger(parsedPort) || parsedPort <= 0 || parsedPort > 65535) {
     throw new Error(`Invalid PORT value "${process.env.PORT}". Expected an integer between 1 and 65535.`);
   }
@@ -56,22 +68,22 @@ export function loadEnv({ requireDb = true } = {}) {
   const rawAutostart = process.env.DEMO_MATCH_AUTOSTART?.trim().toLowerCase();
   const demoMatchAutostart = rawAutostart !== 'false' && rawAutostart !== '0';
 
-  const nodeEnv = process.env.NODE_ENV?.trim() || 'development';
   // Prefer CORS_ORIGIN (spec requirement) and fall back to CLIENT_ORIGIN alias.
-  const rawCors = process.env.CORS_ORIGIN ?? process.env.CLIENT_ORIGIN ?? 'http://localhost:5173';
+  const rawCors =
+    process.env.CORS_ORIGIN ?? process.env.CLIENT_ORIGIN ?? 'http://localhost:3000,http://localhost:5173';
 
   return Object.freeze({
     nodeEnv,
-    isProduction: nodeEnv === 'production',
+    isProduction,
     port: parsedPort,
     mongoUri: process.env.MONGO_URI?.trim() || '',
-    jwtSecret: process.env.JWT_SECRET.trim(),
+    jwtSecret,
     jwtExpiresIn: process.env.JWT_EXPIRES_IN?.trim() || '7d',
     corsOrigins: parseOrigins(rawCors),
     simulatorIntervalMs: parsedInterval,
     demoMatchAutostart,
     geminiApiKey: process.env.GEMINI_API_KEY?.trim() || '',
-    geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
+    geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-helium',
     redisUrl: process.env.REDIS_URL?.trim() || '',
   });
 }

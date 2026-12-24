@@ -1,0 +1,23 @@
+{
+  "name": "krikbuzz-live",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Krikbuzz Live real-time cricket match centre backend",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "npm run build --workspace=krikbuzz-live-client && npm start --workspace=krikbuzz-live-server",
+    "start": "npm start --workspace=krikbuzz-live-server",
+    "build": "npm run build --workspace=krikbuzz-live-client && node --check server/src/server.js && node --check server/src/app.js",
+    "build:client": "npm run build --workspace=krikbuzz-live-client",
+    "lint": "node --check server/src/server.js && node --check server/src/app.js",
+    "seed": "npm run seed --workspace=krikbuzz-live-server",
+    "test": "npm test --workspace=krikbuzz-live-server",
+    "test:load": "npm run test:load --workspace=krikbuzz-live-server"
+  },
+  "dependencies": {
+    "@google/genai": "^3.12.0"
+  }
+}

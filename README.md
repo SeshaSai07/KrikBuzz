@@ -1,6 +1,6 @@
 # Krikbuzz Live
 
-Real-time cricket match centre backend (MERN stack, plain JavaScript ES modules in `server/`). The React + Vite (`.jsx`-only) frontend will live separately in `client/`.
+Real-time cricket match centre (MERN stack, plain JavaScript ES modules in `server/`, React + Vite `.jsx`-only frontend in `client/`).
 
 ## Project Status
 
@@ -29,32 +29,48 @@ Real-time cricket match centre backend (MERN stack, plain JavaScript ES modules 
 - Fan Chat (`server/src/middleware/chatRateLimit.js`, `server/src/routes/chat.js`): 4-stage gate — `Auth (401) → Validate 1–280 chars (400) → Sliding-window rate limit 5/10s (429 + Retry-After) → Blocklist + Gemini moderation (422, no DB/WS) → Persist & WS broadcast`.
 - Grounded AI (`server/src/services/matchStats.js`, `server/src/services/aiService.js`, `server/src/routes/ask.js`): default model `gemini-3.5-flash-lite` (with strict timeouts & deterministic fallbacks), non-blocking async ball commentary (`type: "commentary"`), and hallucination-proof `POST /api/matches/:id/ask` with exact refusal on unstored/future queries.
 
-### Deferred to Day 4+
-- React + Vite (`.jsx`-only) mobile-first frontend in `client/`.
-- Live 50-client WS load script against Render/local deployment.
-- Optional Redis Pub/Sub adapter plugged into `wsHub.publishBall` (G1) & Redis-backed rate limiter.
-- `ARCHITECTURE.md` & deployment hardening.
+### Day 4 — React Frontend (`.jsx`-Only), Broadcast UI, Load Testing & QA Audit (Complete — Local/Sandbox Verified)
+- Strict JavaScript + `.jsx`-only frontend (`client/`, `28` `.jsx` and `2` `.js` files, zero TypeScript / `tsconfig*.json`), configured via `VITE_API_BASE_URL` and `VITE_WS_BASE_URL` (`client/.env.example`) with safe same-origin fallback when served from Express on `PORT=3000`.
+- Auth & session layer (`useAuth.jsx`, `LoginPage.jsx`, `AuthModal.jsx`): Bearer JWT storage, signup/login validation, guest live viewing, and role-aware state (`fan` / `admin`).
+- Reconnect-safe live socket hook (`useMatchSocket.jsx`) lifted into `App.jsx`: persists `lastSeq` per match in state + `localStorage`, opens `/ws?matchId=<id>&since=<lastSeq>`, reconciles via `GET /api/matches/:id/balls?since=<lastSeq>`, deduplicates strictly by `seq`, handles `ball`, `commentary`, `chat`, `leaderboard`, and `live_update` events, and exposes `connecting` / `live` / `reconnecting` / `offline` with exponential backoff (`1s → 10s`).
+- Dual-viewport responsive broadcast UI (`390px` mobile sticky scoreboard + fixed bottom tabs + fit-to-screen scorecard without horizontal scroll; `1280px+` multi-column desk): `Scoreboard`, `BallFeed`, `PredictionsPanel`, `Leaderboard`, `ChatPanel` (`429` cooldown timer + `422` moderation banner), `AskMatch`, plus multi-page views (`MatchesPage`, `ScorecardPage`, `RankingsPage`, `StoriesPage`), 5 locally bundled match photos (`LiveMomentsGallery` with lightbox), `LiveActivityFeed`, and compositor-only animations (`prefers-reduced-motion` safe). Removed `AdminControls.jsx` UI panel at user request while keeping `POST /api/matches/:id/simulate` admin-protected (`401`/`403`) on the backend.
+- Upgraded `aiService.js` to `@google/genai` Interactions API (`ai.interactions.create`, `store: false`, default `gemini-helium`), added `GET/POST /api/matches/:id/live-updates` (`503 GEMINI_KEY_MISSING` when unset, `3.5s` manual cooldown / `12s` auto-throttle) + `GeminiLivePulse.jsx`, and added `server/src/services/inMemoryStore.js` non-production fallback when `MONGO_URI` is unset.
+- Accessibility & QA hardening: `aria-live="polite"` score updates, `focus-visible` outlines, keyboard tab navigation (`17` markers verified), 50-client WS load & reconnect replay script (`server/scripts/loadTestWs.js`), live E2E verification, and `ARCHITECTURE.md` documentation.
+- Verified Day 4 test results:
+  - `npm test`: `41/41` pass (`0` fail, `0` skipped, `6.67s`)
+  - `npm run test:load`: `50/50` received (`min=8.33ms`, `avg=10.17ms`, `p95=11.13ms`, `max=11.22ms`, `spread=2.89ms`, `dropped=0`, `duplicates=0`), reconnect replay `[2, 3] ordered=true duplicates=0`
+  - Live server E2E (`http://127.0.0.1:3000` & `ws://127.0.0.1:3000`): health, signup role lock (`fan`), duplicate `409`, login valid/invalid, legal-ball overs, auto-simulator progression, WS replay ordering, 50-client live fan-out (`spread=8.57ms`), predictions (`401`/`400`/`409`/`201`/`200`), chat (`401`/`400`/`422` blocklist & spam with `0` WS leaks/`201` WS broadcast/`429` with `Retry-After=10s`), Ask AI grounding & exact refusal, `live-updates` `503 GEMINI_KEY_MISSING`, CORS allow/deny, `404` JSON, and 6 SPA routes (`200` HTML)
+  - `compile_applet` & `lint_applet`: passed (`0` TS files, `0` hardcoded secrets, `5` bundled JPGs)
+
+### Deferred to Day 5+
+- Live `GEMINI_API_KEY` verification in runtime/deployment (live briefings `200` and subtle chat insult moderation — e.g., `"you are an idiot loser"` passes offline blocklist when key is unset).
+- Optional Redis Pub/Sub adapter plugged into `wsHub.publishBall` (G1) & Redis-backed rate limiter (`REDIS_URL`).
+- `GET /api/matches/:id/chat` history endpoint for chat persistence across full page reloads.
+- Production Render/Vercel deployment, Atlas production smoke test, and live URL 50-client WS load test.
+- Local `.git` status/history check before pushing to `origin main`, headless `390px`/`1280px` screenshot verification, PWA offline scorecard, voice "Ask the Match", and client bundle code-splitting (non-blocking Vite `>500 kB` chunk warning).
 
 ## Setup & Commands
 
 ```bash
 # 1. Configure environment variables
 cp .env.example .env
-# Fill in MONGO_URI, JWT_SECRET (and optionally GEMINI_API_KEY, GEMINI_MODEL=gemini-3.5-flash-lite)
+# Fill in MONGO_URI, JWT_SECRET (and optionally GEMINI_API_KEY, GEMINI_MODEL=gemini-helium)
+# Optional for split local dev (server on 5000 + Vite on 5173):
+cp client/.env.example client/.env
 
-# 2. Install backend dependencies
-cd server
+# 2. Install workspace dependencies
 npm install
 
-# 3. Seed demo match, admin/fan accounts, and sync all MongoDB indexes (idempotent)
+# 3. Seed demo match, admin/fan accounts, and sync all MongoDB indexes (idempotent, when MONGO_URI is set)
 npm run seed
 
-# 4. Run development server (watch mode) or production server
-npm run dev
+# 4. Build client and start full-stack server on PORT=3000
+npm run build
 npm start
 
-# 5. Run automated tests
+# 5. Run automated tests & 50-client WebSocket load test
 npm test
+npm run test:load
 ```
 
 ## Seed Accounts
@@ -76,3 +92,4 @@ In production (`NODE_ENV === "production"`), `seed.js` refuses to use fallback c
 | Day 1 | Backend foundation | Monorepo config (`.gitignore`, `.env.example`), `server/` scaffold, Mongoose models & indexes, JWT/role middleware, Day 1 REST routes, idempotent seed script, and `node:test` suite | Fixed frozen `$setOnInsert` mutation in `seed.js`; verified MongoDB Atlas connect & synced all 5 model indexes |
 | Day 2 | Realtime engine & WS hub | `scoreboard.js`, `wsHub.js`, `simulator.js`, upgraded `matches.js` & `server.js`, and unit/integration tests (`scoreboard`, `wsReplay`, `simulator`) | Verified legal-ball-only overs & run rate, atomic `seq` allocation, replay-before-live dedup across 50 concurrent sockets, and live Atlas REST↔WS parity across 234 balls |
 | Day 3 | Predictions, chat & grounded AI | `scoring.js`, `matchStats.js`, `aiService.js`, `chatRateLimit.js`, `predictions.js`, `chat.js`, `ask.js`, extended `wsHub.js` & `simulator.js`, and 3 new test suites | Tested live with Gemini API key & Atlas; caught deprecated `gemini-2.0-flash-lite` (`404`) and upgraded default to `gemini-3.5-flash-lite` + tuned timeouts; verified `422` subtle abuse block, `429` rate limit, async commentary, and exact AI refusals |
+| Day 4 | React `.jsx` frontend, live Gemini updates & QA audit | Built with Google AI Studio & Antigravity: `.jsx`-only `client/` broadcast UI (`useAuth`, `useMatchSocket`, `Scoreboard`, `BallFeed`, `PredictionsPanel`, `Leaderboard`, `ChatPanel`, `AskMatch`, `Matches`/`Scorecard`/`Rankings`/`Stories` pages, bundled match photos, animations), `inMemoryStore.js` fallback, `@google/genai` Interactions API `live-updates` route + `GeminiLivePulse.jsx`, `liveUpdates.test.js`, `loadTestWs.js`, and `ARCHITECTURE.md` | Ran `npm test` (`41/41` pass), `npm run test:load` (`50/50`, `max=11.22ms`, replay `[2, 3]` ordered), live E2E against `127.0.0.1:3000` (50-client live spread `8.57ms`, `401`/`400`/`403`/`409`/`422`/`429`/`503` gates, CORS, SPA routes), `compile_applet` & `lint_applet`; removed `AdminControls.jsx` UI & mobile scorecard horizontal scroll; verified `0` TS files & `0` secrets; flagged offline subtle-insult moderation limitation when `GEMINI_API_KEY` is unset |

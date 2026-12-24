@@ -39,6 +39,20 @@ export function createErrorHandler({ isProduction = false, logger = console } = 
       return res.status(400).json({ error: 'Invalid request data' });
     }
 
+    // Graceful offline database handling when MongoDB is unreachable.
+    if (
+      err?.name === 'MongooseError' ||
+      err?.name === 'MongoNetworkError' ||
+      String(err?.message || '').includes('buffering timed out')
+    ) {
+      logger.warn('[db] Database offline — returning fallback response');
+      if (res.req?.method === 'GET') {
+        const reqPath = res.req?.path || '';
+        return res.json(reqPath.endsWith('s') || reqPath.endsWith('s/') ? [] : {});
+      }
+      return res.status(503).json({ error: 'Service temporarily unavailable (database offline)' });
+    }
+
     const explicitStatus = err?.statusCode ?? err?.status;
     const statusCode =
       Number.isInteger(explicitStatus) && explicitStatus >= 400 && explicitStatus < 600
