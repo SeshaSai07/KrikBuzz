@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   CalendarDays,
   MapPin,
   MessageSquare,
@@ -12,8 +14,10 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.jsx';
+import { useWicketAlerts } from '../hooks/useWicketAlerts.jsx';
 import { EDITORIAL_ARTICLES, TEAM_NAMES } from '../data/cricketContent.js';
 import { Scoreboard } from '../components/Scoreboard.jsx';
+import { SummaryCard } from '../components/SummaryCard.jsx';
 import { BallFeed } from '../components/BallFeed.jsx';
 import { PredictionsPanel } from '../components/PredictionsPanel.jsx';
 import { Leaderboard } from '../components/Leaderboard.jsx';
@@ -88,17 +92,34 @@ export function MatchCentre({
     chatMessages,
     leaderboard,
     liveUpdates,
+    summaries = [],
+    summariesLoading = false,
     geminiConfigured,
     geminiModel,
     lastError: socketError,
     isLoadingHistory,
     replayedCount,
+    isUsingCachedSnapshot = false,
+    cachedUpdatedAt = '',
     appendChatMessage,
     prependLiveUpdate,
     setLiveUpdates,
     setGeminiConfigured,
     retryNow,
   } = socketState;
+
+  const wicketAlerts = useWicketAlerts(activeMatchId, balls, isLoadingHistory);
+
+  function formatCachedTime(iso) {
+    if (!iso) return '';
+    try {
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return '';
+      return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return '';
+    }
+  }
 
   function handleTabKeyDown(event, tabs, currentIndex, onSelect, refMap) {
     let nextIndex = -1;
@@ -148,27 +169,29 @@ export function MatchCentre({
         }
       />
 
-      {/* Instant reconnect / offline banner (visible only during degraded state) */}
-      {connectionStatus === 'reconnecting' || connectionStatus === 'offline' ? (
+      {/* Instant reconnect / offline cached scorecard banner */}
+      {connectionStatus === 'reconnecting' || connectionStatus === 'offline' || isUsingCachedSnapshot ? (
         <div
           role="status"
           aria-live="polite"
           className={`border-b px-4 py-2 text-xs font-medium ${
-            connectionStatus === 'offline'
-              ? 'bg-red-50 border-red-200 text-red-900'
+            connectionStatus === 'offline' || isUsingCachedSnapshot
+              ? 'bg-amber-50 border-amber-300 text-amber-950'
               : 'bg-amber-50 border-amber-200 text-amber-950'
           }`}
         >
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
             <span className="inline-flex items-center gap-2 min-w-0">
-              {connectionStatus === 'offline' ? (
-                <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {connectionStatus === 'offline' || isUsingCachedSnapshot ? (
+                <WifiOff className="h-4 w-4 shrink-0 text-amber-800" aria-hidden="true" />
               ) : (
-                <RefreshCw className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-amber-800" aria-hidden="true" />
               )}
               <span className="truncate">
-                {connectionStatus === 'offline'
-                  ? 'You are offline. Live deliveries will replay automatically when reconnected.'
+                {connectionStatus === 'offline' || isUsingCachedSnapshot
+                  ? `OFFLINE — Showing saved scorecard${
+                      cachedUpdatedAt ? ` (cached ${formatCachedTime(cachedUpdatedAt)})` : ''
+                    }`
                   : 'Connection lost. Reconnecting and catching up on missed balls...'}
               </span>
             </span>
@@ -239,6 +262,47 @@ export function MatchCentre({
               connectionStatus={connectionStatus}
               onRetry={retryNow}
               loading={matchesLoading && !scoreboard}
+            />
+
+            {/* Low-risk toggle row: Wicket Alerts (replay-safe) */}
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2">
+              <span className="text-xs font-medium text-slate-600 truncate">
+                Live wicket alerts
+                {wicketAlerts.enabled ? (
+                  <span className="ml-1.5 text-emerald-800 font-semibold">· On</span>
+                ) : (
+                  <span className="ml-1.5 text-slate-400">· Off</span>
+                )}
+              </span>
+              <button
+                type="button"
+                aria-pressed={wicketAlerts.enabled}
+                onClick={() => void wicketAlerts.toggleAlerts()}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  wicketAlerts.enabled
+                    ? 'border-red-200 bg-red-50 text-red-800 hover:bg-red-100'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {wicketAlerts.enabled ? (
+                  <>
+                    <Bell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Alerts On</span>
+                  </>
+                ) : (
+                  <>
+                    <BellOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Alerts Off</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* G2: AI Innings Summary Card */}
+            <SummaryCard
+              summaries={summaries}
+              loading={summariesLoading}
+              currentInnings={scoreboard?.innings ?? activeMatch?.currentInnings ?? 1}
             />
 
             <BallFeed
@@ -596,6 +660,29 @@ export function MatchCentre({
                 Back to live matches
               </button>
             </div>
+          </div>
+        </div>
+      ) : null}
+      {/* Replay-safe Live Wicket Toast Notification */}
+      {wicketAlerts.toast ? (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed bottom-20 lg:bottom-6 right-4 z-50 w-[min(340px,calc(100vw-2rem))] rounded-xl border border-red-300 bg-red-600 px-4 py-3 text-white shadow-lg animate-rise-in"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-sm font-bold leading-tight">{wicketAlerts.toast.title}</p>
+              <p className="mt-0.5 text-xs text-red-100">{wicketAlerts.toast.body}</p>
+            </div>
+            <button
+              type="button"
+              onClick={wicketAlerts.dismissToast}
+              aria-label="Dismiss wicket alert"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-white/15 hover:bg-white/25 shrink-0"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
         </div>
       ) : null}

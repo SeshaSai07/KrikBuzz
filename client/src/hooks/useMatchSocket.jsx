@@ -3,9 +3,14 @@ import { api, buildWsUrl } from '../services/api.js';
 
 const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 10000];
 const MAX_CHAT_MESSAGES = 120;
+const MAX_CACHED_BALLS = 30;
 
 function lastSeqStorageKey(matchId) {
   return `krikbuzz_lastSeq_${matchId || 'demo'}`;
+}
+
+function snapshotStorageKey(matchId) {
+  return `krikbuzz_snapshot_${matchId || 'demo'}`;
 }
 
 function readStoredLastSeq(matchId) {
@@ -24,6 +29,65 @@ function writeStoredLastSeq(matchId, seq) {
   } catch {
     // Ignore storage errors
   }
+}
+
+function readCachedSnapshot(matchId) {
+  try {
+    const raw = window.localStorage.getItem(snapshotStorageKey(matchId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed.scoreboard && (!Array.isArray(parsed.balls) || parsed.balls.length === 0)) {
+      return null;
+    }
+    return {
+      matchId: parsed.matchId || matchId,
+      scoreboard: parsed.scoreboard || null,
+      balls: Array.isArray(parsed.balls) ? parsed.balls.slice(-MAX_CACHED_BALLS) : [],
+      summaries: Array.isArray(parsed.summaries) ? parsed.summaries : [],
+      lastSeq: Number.isInteger(parsed.lastSeq) && parsed.lastSeq >= 0 ? parsed.lastSeq : 0,
+      updatedAt: parsed.updatedAt || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSnapshot(matchId, snapshot) {
+  try {
+    if (!snapshot || (!snapshot.scoreboard && (!snapshot.balls || snapshot.balls.length === 0))) {
+      return;
+    }
+    const payload = {
+      matchId: matchId || 'demo',
+      scoreboard: snapshot.scoreboard || null,
+      balls: Array.isArray(snapshot.balls) ? snapshot.balls.slice(-MAX_CACHED_BALLS) : [],
+      summaries: Array.isArray(snapshot.summaries) ? snapshot.summaries.slice(0, 4) : [],
+      lastSeq: Number.isInteger(snapshot.lastSeq) && snapshot.lastSeq >= 0 ? snapshot.lastSeq : 0,
+      updatedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(snapshotStorageKey(matchId), JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota/private-mode errors
+  }
+}
+
+function normalizeSummaryItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const text = String(raw.summary ?? '').trim();
+  if (!text) return null;
+  const innings = Number(raw.innings) === 2 ? 2 : 1;
+  const highlights = Array.isArray(raw.highlights)
+    ? raw.highlights.map((h) => String(h ?? '').trim()).filter(Boolean).slice(0, 3)
+    : [];
+  return {
+    innings,
+    summary: text,
+    highlights,
+    scoreSnapshot: raw.scoreSnapshot ? String(raw.scoreSnapshot) : '',
+    createdAt: raw.createdAt || new Date().toISOString(),
+    source: raw.source || 'grounded',
+  };
 }
 
 function normalizeBallFrame(msg) {
@@ -52,6 +116,7 @@ function normalizeBallFrame(msg) {
     bowler: raw.bowler || '',
     commentary: raw.commentary || '',
     timestamp: raw.timestamp || new Date().toISOString(),
+    isReplay: Boolean(msg.isReplay),
   };
 }
 
@@ -140,12 +205,16 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
   const [chatMessages, setChatMessages] = useState([]);
   const [leaderboard, setLeaderboard] = useState([]);
   const [liveUpdates, setLiveUpdates] = useState([]);
+  const [summaries, setSummaries] = useState([]);
+  const [summariesLoading, setSummariesLoading] = useState(true);
   const [geminiConfigured, setGeminiConfigured] = useState(null);
   const [geminiModel, setGeminiModel] = useState('gemini-helium');
   const [lastSeq, setLastSeq] = useState(0);
   const [lastError, setLastError] = useState('');
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [replayedCount, setReplayedCount] = useState(0);
+  const [isUsingCachedSnapshot, setIsUsingCachedSnapshot] = useState(false);
+  const [cachedUpdatedAt, setCachedUpdatedAt] = useState('');
 
   const lastSeqRef = useRef(0);
   const seenSeqsRef = useRef(new Set());
@@ -155,6 +224,9 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
   const retryAttemptRef = useRef(0);
   const activeMatchRef = useRef(matchId);
   const unmountedRef = useRef(false);
+  const latestSummariesRef = useRef([]);
+  const latestBallsRef = useRef([]);
+  const latestScoreboardRef = useRef(initialScoreboard);
 
   const mergeIncomingBalls = useCallback((rawList, { isReplay = false } = {}) => {
     if (!Array.isArray(rawList) || rawList.length === 0) return 0;
@@ -185,9 +257,22 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
       for (const b of prev) mergedMap.set(b.seq, b);
       for (const b of fresh) mergedMap.set(b.seq, b);
       const sorted = [...mergedMap.values()].sort((a, b) => a.seq - b.seq);
-      setScoreboard(computeClientScoreboard(sorted));
+      const nextScoreboard = computeClientScoreboard(sorted);
+      latestBallsRef.current = sorted;
+      latestScoreboardRef.current = nextScoreboard;
+      setScoreboard(nextScoreboard);
+      writeCachedSnapshot(activeMatchRef.current, {
+        scoreboard: nextScoreboard,
+        balls: sorted,
+        summaries: latestSummariesRef.current,
+        lastSeq: lastSeqRef.current,
+      });
       return sorted;
     });
+
+    if (!isReplay) {
+      setIsUsingCachedSnapshot(false);
+    }
 
     return fresh.length;
   }, []);
@@ -215,6 +300,24 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
     setLiveUpdates((prev) => [update, ...prev.filter((u) => u.id !== update.id)].slice(0, 12));
   }, []);
 
+  const upsertSummary = useCallback((rawSummary) => {
+    const normalized = normalizeSummaryItem(rawSummary);
+    if (!normalized) return;
+    setSummaries((prev) => {
+      const next = [normalized, ...prev.filter((s) => s.innings !== normalized.innings)].sort(
+        (a, b) => b.innings - a.innings
+      );
+      latestSummariesRef.current = next;
+      writeCachedSnapshot(activeMatchRef.current, {
+        scoreboard: latestScoreboardRef.current,
+        balls: latestBallsRef.current,
+        summaries: next,
+        lastSeq: lastSeqRef.current,
+      });
+      return next;
+    });
+  }, []);
+
   const patchCommentary = useCallback((seq, commentary) => {
     const targetSeq = Number(seq);
     if (!Number.isInteger(targetSeq) || !commentary) return;
@@ -238,11 +341,27 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
           mergeIncomingBalls(list, { isReplay: since > 0 });
         }
         setLastError('');
+        setIsUsingCachedSnapshot(false);
+        return true;
       } catch (err) {
-        if (err?.name === 'AbortError') return;
+        if (err?.name === 'AbortError') return false;
         if (!unmountedRef.current && activeMatchRef.current === targetMatchId) {
           setLastError(err?.message || 'Could not sync match history.');
+          const cached = readCachedSnapshot(targetMatchId);
+          if (cached && latestBallsRef.current.length === 0) {
+            latestBallsRef.current = cached.balls;
+            latestScoreboardRef.current = cached.scoreboard;
+            latestSummariesRef.current = cached.summaries;
+            setBalls(cached.balls);
+            setScoreboard(cached.scoreboard);
+            setSummaries(cached.summaries);
+            setCachedUpdatedAt(cached.updatedAt);
+            setIsUsingCachedSnapshot(true);
+          } else if (latestScoreboardRef.current) {
+            setIsUsingCachedSnapshot(true);
+          }
         }
+        return false;
       }
     },
     [mergeIncomingBalls]
@@ -313,6 +432,7 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
         retryAttemptRef.current = 0;
         setStatus('live');
         setLastError('');
+        setIsUsingCachedSnapshot(false);
         // Reconcile any missed deliveries on reconnect using persisted lastSeq.
         if (isReconnect) {
           void reconcileFromRest(targetMatchId, lastSeqRef.current);
@@ -332,7 +452,14 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
         if (msg.type === 'ball') {
           const added = mergeIncomingBalls([msg], { isReplay: Boolean(msg.isReplay) });
           if (added > 0 && msg.scoreboard && typeof msg.scoreboard === 'object') {
+            latestScoreboardRef.current = msg.scoreboard;
             setScoreboard(msg.scoreboard);
+            writeCachedSnapshot(activeMatchRef.current, {
+              scoreboard: msg.scoreboard,
+              balls: latestBallsRef.current,
+              summaries: latestSummariesRef.current,
+              lastSeq: lastSeqRef.current,
+            });
           }
           return;
         }
@@ -352,6 +479,11 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
           return;
         }
 
+        if (msg.type === 'summary') {
+          upsertSummary(msg);
+          return;
+        }
+
         if (msg.type === 'live_update' && msg.update) {
           prependLiveUpdate(msg.update);
         }
@@ -368,6 +500,9 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
         socketRef.current = null;
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           setStatus('offline');
+          if (latestScoreboardRef.current || latestBallsRef.current.length > 0) {
+            setIsUsingCachedSnapshot(true);
+          }
           return;
         }
         scheduleReconnect(targetMatchId);
@@ -380,6 +515,7 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
       prependLiveUpdate,
       reconcileFromRest,
       scheduleReconnect,
+      upsertSummary,
     ]
   );
 
@@ -389,34 +525,67 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
     unmountedRef.current = false;
     activeMatchRef.current = matchId;
 
-    // Reset per-match runtime state while checking stored lastSeq metadata.
+    // Reset per-match runtime state while hydrating cached offline snapshot immediately when offline.
     const storedSeq = readStoredLastSeq(matchId);
+    const cached = readCachedSnapshot(matchId);
     seenSeqsRef.current = new Set();
     seenChatIdsRef.current = new Set();
     lastSeqRef.current = 0;
     retryAttemptRef.current = 0;
 
+    latestBallsRef.current = [];
+    latestSummariesRef.current = [];
+    latestScoreboardRef.current = initialScoreboard;
+
     setBalls([]);
     setChatMessages([]);
     setLeaderboard([]);
     setLiveUpdates([]);
+    setSummaries([]);
+    setSummariesLoading(true);
     setScoreboard(initialScoreboard);
     setLastSeq(storedSeq);
     setReplayedCount(0);
     setLastError('');
     setIsLoadingHistory(true);
+    setIsUsingCachedSnapshot(false);
+    setCachedUpdatedAt(cached?.updatedAt || '');
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false && cached) {
+      latestBallsRef.current = cached.balls;
+      latestScoreboardRef.current = cached.scoreboard;
+      latestSummariesRef.current = cached.summaries;
+      setBalls(cached.balls);
+      setScoreboard(cached.scoreboard);
+      setSummaries(cached.summaries);
+      setIsUsingCachedSnapshot(true);
+      setIsLoadingHistory(false);
+      setSummariesLoading(false);
+      setStatus('offline');
+    }
 
     const controller = new AbortController();
 
     async function bootstrapMatch() {
       // Load full active ball replay (since=0) so reload always renders full history cleanly.
-      await reconcileFromRest(matchId, 0, controller.signal);
+      const synced = await reconcileFromRest(matchId, 0, controller.signal);
       if (controller.signal.aborted || unmountedRef.current) return;
 
+      if (!synced && cached && latestBallsRef.current.length === 0) {
+        latestBallsRef.current = cached.balls;
+        latestScoreboardRef.current = cached.scoreboard;
+        latestSummariesRef.current = cached.summaries;
+        setBalls(cached.balls);
+        setScoreboard(cached.scoreboard);
+        setSummaries(cached.summaries);
+        setIsUsingCachedSnapshot(true);
+      }
+
       try {
-        const [lbRes, luRes] = await Promise.allSettled([
+        const [lbRes, luRes, sumRes] = await Promise.allSettled([
           api.getLeaderboard(matchId, { signal: controller.signal }),
           api.getLiveUpdates(matchId, { signal: controller.signal }),
+          api.getMatchSummary(matchId, { signal: controller.signal }),
         ]);
         if (!controller.signal.aborted && lbRes.status === 'fulfilled' && Array.isArray(lbRes.value?.leaderboard)) {
           setLeaderboard(lbRes.value.leaderboard);
@@ -432,8 +601,30 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
             setLiveUpdates(luRes.value.updates);
           }
         }
+        if (!controller.signal.aborted && sumRes.status === 'fulfilled' && sumRes.value) {
+          const rawList = Array.isArray(sumRes.value.summaries)
+            ? sumRes.value.summaries
+            : sumRes.value.summary
+              ? [sumRes.value]
+              : [];
+          const normalized = rawList.map(normalizeSummaryItem).filter(Boolean).sort((a, b) => b.innings - a.innings);
+          if (normalized.length > 0) {
+            latestSummariesRef.current = normalized;
+            setSummaries(normalized);
+            writeCachedSnapshot(matchId, {
+              scoreboard: latestScoreboardRef.current,
+              balls: latestBallsRef.current,
+              summaries: normalized,
+              lastSeq: lastSeqRef.current,
+            });
+          }
+        }
       } catch {
-        // Non-fatal for live feed
+        // Non-fatal for live feed (e.g. G2 /summary route not deployed on backend yet)
+      } finally {
+        if (!controller.signal.aborted && !unmountedRef.current) {
+          setSummariesLoading(false);
+        }
       }
 
       setIsLoadingHistory(false);
@@ -452,6 +643,9 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
 
     const handleOffline = () => {
       setStatus('offline');
+      if (latestScoreboardRef.current || latestBallsRef.current.length > 0) {
+        setIsUsingCachedSnapshot(true);
+      }
     };
 
     window.addEventListener('online', handleOnline);
@@ -494,14 +688,19 @@ export function useMatchSocket(matchId, initialScoreboard = null) {
     chatMessages,
     leaderboard,
     liveUpdates,
+    summaries,
+    summariesLoading,
     geminiConfigured,
     geminiModel,
     lastSeq,
     lastError,
     isLoadingHistory,
     replayedCount,
+    isUsingCachedSnapshot,
+    cachedUpdatedAt,
     appendChatMessage,
     prependLiveUpdate,
+    upsertSummary,
     setLiveUpdates,
     setGeminiConfigured,
     setScoreboard,

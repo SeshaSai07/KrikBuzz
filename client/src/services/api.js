@@ -16,21 +16,45 @@ export function getApiBaseUrl() {
   return '';
 }
 
+function normalizeWsOrigin(rawUrl) {
+  const cleaned = stripTrailingSlash(rawUrl);
+  if (!cleaned) return '';
+  try {
+    const parsed = new URL(cleaned);
+    let wsProto = parsed.protocol;
+    if (wsProto === 'http:') wsProto = 'ws:';
+    else if (wsProto === 'https:') wsProto = 'wss:';
+    if (wsProto !== 'ws:' && wsProto !== 'wss:') return '';
+
+    // Never allow insecure ws:// downgrade on an HTTPS production origin.
+    const isLocalHost =
+      parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    if (
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      wsProto === 'ws:' &&
+      !isLocalHost
+    ) {
+      wsProto = 'wss:';
+    }
+    return `${wsProto}//${parsed.host}`;
+  } catch {
+    return '';
+  }
+}
+
 export function getWsBaseUrl() {
   const configuredWs = import.meta.env?.VITE_WS_BASE_URL;
   if (configuredWs && configuredWs.trim()) {
+    const normalized = normalizeWsOrigin(configuredWs);
+    if (normalized) return normalized;
     return stripTrailingSlash(configuredWs);
   }
 
   const configuredApi = import.meta.env?.VITE_API_BASE_URL;
   if (configuredApi && configuredApi.trim()) {
-    try {
-      const parsed = new URL(stripTrailingSlash(configuredApi));
-      const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${wsProto}//${parsed.host}`;
-    } catch {
-      // Fall through to location-based derivation
-    }
+    const normalized = normalizeWsOrigin(configuredApi);
+    if (normalized) return normalized;
   }
 
   if (typeof window !== 'undefined') {
@@ -200,6 +224,9 @@ export const api = {
       body: payload,
       token,
     }),
+
+  getMatchSummary: (matchId, options) =>
+    request(`/api/matches/${encodeURIComponent(matchId)}/summary`, options),
 
   getLiveUpdates: (matchId, options) =>
     request(`/api/matches/${encodeURIComponent(matchId)}/live-updates`, options),

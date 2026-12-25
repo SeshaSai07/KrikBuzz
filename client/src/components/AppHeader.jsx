@@ -1,4 +1,5 @@
 import { useAuth } from '../hooks/useAuth.jsx';
+import { PWAInstallButton } from './PWAInstallButton.jsx';
 
 export const PRIMARY_NAV_ITEMS = [
   { id: 'match', label: 'Live' },
@@ -64,8 +65,9 @@ export function AppHeader({
           })}
         </nav>
 
-        {/* Zone 3: Single primary action */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 3: PWA install + single primary auth action */}
+        <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton />
           {isAuthenticated ? (
             <div className="flex items-center gap-3">
               <span className="hidden sm:inline text-xs font-medium text-emerald-100 truncate max-w-[140px]">
