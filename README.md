@@ -55,9 +55,27 @@ Real-time cricket match centre (MERN stack, plain JavaScript ES modules in `serv
   - `npm test`: `41/41` pass (`0` fail, `0` skipped, `5.84s`)
   - Live HTTP check (`127.0.0.1:3000`): `/` (`200`), `/manifest.webmanifest` (`200`, `application/manifest+json`), `/sw.js` (`200`, `application/javascript`), all `5` PWA icons (`200`), `/api/health` (`200`), `/api/matches/demo/summary` (`404` — cleanly absorbed by `SummaryCard` empty state)
 
+### Day 5 (Backend G1 & G2) — Redis Pub/Sub Fan-Out & Grounded AI Innings Summary (Complete — Local/Multi-Node Verified)
+- **G1 — 2-Instance WebSocket Fan-Out via Redis Pub/Sub (`server/src/config/redis.js`, `server/src/services/wsHub.js`):**
+  - Optional `REDIS_URL` (`ioredis`) pub/sub adapter publishing committed real-time events (`ball`, `chat`, `commentary`, `leaderboard`, `live_update`, `summary`) to match-scoped channel `krikbuzz:ws:<matchId>`.
+  - Assigns each process a unique `instanceId` (`INSTANCE_ID || crypto.randomUUID()`), includes `originInstanceId` in the envelope to prevent duplicate local re-emission, preserves local `seq > since` replay on connect, and cleanly unsubscribes/closes clients on `SIGTERM` shutdown.
+  - When `REDIS_URL` is absent or unreachable, logs a warning and falls back seamlessly to the local in-memory hub with zero crashes.
+  - **Production caveat (Render Free):** Render Free runs a single Web Service instance without free managed Redis, so production on Render Free operates in single-instance fallback mode (`REDIS_URL` unset). Multi-instance fan-out activates automatically when deployed on ≥2 instances with a shared `REDIS_URL`.
+- **G2 — Grounded AI Innings Summary + 3 Highlights (`server/src/models/InningsSummary.js`, `server/src/services/summaryService.js`, `server/src/services/aiService.js`):**
+  - Mongoose `InningsSummary` model with compound unique index `{ matchId: 1, innings: 1 }` and schema validation enforcing **exactly 3 highlights** (also mirrored in `inMemoryStore.js` and synced by `seed.js`).
+  - Non-blocking trigger on innings end in `simulator.js` (`wickets >= 10` or `legalBalls >= oversLimit * 6`), coalescing concurrent callers onto a single `inFlightPromises` `Map` so each innings is persisted and broadcast (`{ type: "summary", matchId, innings, summary, highlights, scoreSnapshot, source, createdAt }`) once without delaying live `< 1s` ball fan-out.
+  - Computes deterministic aggregates from stored `Ball` records first (`runs`, `wickets`, `overs`, `runRate`, `boundaries`, `extras`, `topScorer`, `topBowler`) and calls Gemini (`GEMINI_API_KEY`, timeout + JSON normalization to 3 highlights) with guaranteed deterministic fallback on missing key, `429`, timeout, or parse failure.
+  - Contract routes:
+    - `GET /api/matches/:id/summary` → `200 { "summaries": [...] }` (`[]` before innings ends; `404` only if match missing)
+    - `POST /api/matches/:id/simulate` (admin-only `401`/`403`) adds `{ "action": "complete_innings" }` to complete the current innings and return the persisted summary.
+- Verified G1 & G2 test results:
+  - `npm test`: `47/47` pass (`0` fail, `0` skipped, `6.83s`) — includes `4` new G2 tests (`summary.test.js`) and `2` new G1 tests (`redisFanout.test.js`)
+  - `node server/scripts/verifyRedisFanout.js`: `[G1] PASS (self-contained-resp2) | Instance B (:5002) -> Instance A (:5001) | seq=101 | latency=12.50ms | A=1 B=1 (0 duplicates)`
+  - `npm run test:load`: `50/50` received (`min=9.48ms`, `avg=10.81ms`, `p95=11.5ms`, `max=11.55ms`, `spread=2.07ms`, `dropped=0`, `duplicates=0`), reconnect replay `[2, 3] ordered=true duplicates=0`
+
 ### Deferred to Day 6+
-- Backend G2 innings summary endpoint (`GET /api/matches/:id/summary` + WS `type: "summary"` broadcast on innings completion) and G1 Redis Pub/Sub adapter (`REDIS_URL`) + Redis-backed rate limiter in `server/`.
-- Live `GEMINI_API_KEY` verification in runtime/deployment (live briefings `200`, G2 summary generation, and subtle chat insult moderation — e.g., `"you are an idiot loser"` passes offline blocklist when key is unset).
+- Redis-backed distributed chat rate limiter (currently in-memory per process) and optional multi-instance hosting + managed Redis for live cloud G1 activation beyond Render Free single-instance.
+- Live `GEMINI_API_KEY` verification in runtime/deployment (live briefings `200`, Gemini-phrased G2 summaries, and subtle chat insult moderation — e.g., `"you are an idiot loser"` passes offline blocklist when key is unset).
 - `GET /api/matches/:id/chat` history endpoint for chat persistence across full page reloads.
 - Production Render/Vercel deployment (`CLIENT_ORIGIN`, `VITE_API_BASE_URL`, `VITE_WS_BASE_URL`), Atlas M0 smoke test, UptimeRobot `GET /api/health → 200` monitor, and live URL 50-client WS load test.
 - Local `.git` status/history check before pushing to `origin main`, headless `390px`/`1280px` screenshot verification, and client bundle code-splitting (non-blocking Vite `>500 kB` chunk warning).
@@ -67,7 +85,7 @@ Real-time cricket match centre (MERN stack, plain JavaScript ES modules in `serv
 ```bash
 # 1. Configure environment variables
 cp .env.example .env
-# Fill in MONGO_URI, JWT_SECRET (and optionally GEMINI_API_KEY, GEMINI_MODEL=gemini-helium)
+# Fill in MONGO_URI, JWT_SECRET (and optionally GEMINI_API_KEY, GEMINI_MODEL=gemini-helium, REDIS_URL, INSTANCE_ID)
 # Optional for split local dev (server on 5000 + Vite on 5173):
 cp client/.env.example client/.env
 
@@ -81,9 +99,12 @@ npm run seed
 npm run build
 npm start
 
-# 5. Run automated tests & 50-client WebSocket load test
+# 5. Run automated tests, 50-client WebSocket load test & G1 2-instance Redis fan-out check
 npm test
 npm run test:load
+node server/scripts/verifyRedisFanout.js
+# Or against an external Redis broker:
+# REDIS_URL=redis://127.0.0.1:6379 node server/scripts/verifyRedisFanout.js
 ```
 
 ## Seed Accounts
@@ -106,4 +127,5 @@ In production (`NODE_ENV === "production"`), `seed.js` refuses to use fallback c
 | Day 2 | Realtime engine & WS hub | `scoreboard.js`, `wsHub.js`, `simulator.js`, upgraded `matches.js` & `server.js`, and unit/integration tests (`scoreboard`, `wsReplay`, `simulator`) | Verified legal-ball-only overs & run rate, atomic `seq` allocation, replay-before-live dedup across 50 concurrent sockets, and live Atlas REST↔WS parity across 234 balls |
 | Day 3 | Predictions, chat & grounded AI | `scoring.js`, `matchStats.js`, `aiService.js`, `chatRateLimit.js`, `predictions.js`, `chat.js`, `ask.js`, extended `wsHub.js` & `simulator.js`, and 3 new test suites | Tested live with Gemini API key & Atlas; caught deprecated `gemini-2.0-flash-lite` (`404`) and upgraded default to `gemini-3.5-flash-lite` + tuned timeouts; verified `422` subtle abuse block, `429` rate limit, async commentary, and exact AI refusals |
 | Day 4 | React `.jsx` frontend, live Gemini updates & QA audit | Built with Google AI Studio & Antigravity: `.jsx`-only `client/` broadcast UI (`useAuth`, `useMatchSocket`, `Scoreboard`, `BallFeed`, `PredictionsPanel`, `Leaderboard`, `ChatPanel`, `AskMatch`, `Matches`/`Scorecard`/`Rankings`/`Stories` pages, bundled match photos, animations), `inMemoryStore.js` fallback, `@google/genai` Interactions API `live-updates` route + `GeminiLivePulse.jsx`, `liveUpdates.test.js`, `loadTestWs.js`, and `ARCHITECTURE.md` | Ran `npm test` (`41/41` pass), `npm run test:load` (`50/50`, `max=11.22ms`, replay `[2, 3]` ordered), live E2E against `127.0.0.1:3000` (50-client live spread `8.57ms`, `401`/`400`/`403`/`409`/`422`/`429`/`503` gates, CORS, SPA routes), `compile_applet` & `lint_applet`; removed `AdminControls.jsx` UI & mobile scorecard horizontal scroll; verified `0` TS files & `0` secrets; flagged offline subtle-insult moderation limitation when `GEMINI_API_KEY` is unset |
-| Day 5 | G2 innings summary UI, Offline PWA, Voice Ask AI & wicket alerts | Built with Google AI Studio: `SummaryCard.jsx`, `PWAInstallButton.jsx`, `useWicketAlerts.jsx`, `manifest.webmanifest`, `sw.js`, generated SVG/PNG PWA icons (`180`/`192`/`512` + maskable), updated `index.html`, `main.jsx`, `api.js` (`getMatchSummary` + `wss://` upgrade hardening), `useMatchSocket.jsx` (`summary` REST/WS + `localStorage` offline snapshot cache), `AskMatch.jsx` (Web Speech API mic + fallback), `AppHeader.jsx`, and `MatchCentre.jsx` | Verified `compile_applet`, `lint_applet`, `npm test` (`41/41` pass), `0` TS files (`31` `.jsx`, `2` `.js`), live HTTP `200` on `/manifest.webmanifest` (`application/manifest+json`), `/sw.js` (`application/javascript`), all 5 PWA icons, and `/api/health`; verified `/api/matches/demo/summary` returns `404` on backend today and degrades cleanly to the `SummaryCard` empty state |
+| Day 5 | G2 innings summary UI, Offline PWA, Voice Ask AI & wicket alerts | Built with Google AI Studio: `SummaryCard.jsx`, `PWAInstallButton.jsx`, `useWicketAlerts.jsx`, `manifest.webmanifest`, `sw.js`, generated SVG/PNG PWA icons (`180`/`192`/`512` + maskable), updated `index.html`, `main.jsx`, `api.js` (`getMatchSummary` + `wss://` upgrade hardening), `useMatchSocket.jsx` (`summary` REST/WS + `localStorage` offline snapshot cache), `AskMatch.jsx` (Web Speech API mic + fallback), `AppHeader.jsx`, and `MatchCentre.jsx` | Verified `compile_applet`, `lint_applet`, `npm test` (`41/41` pass), `0` TS files (`31` `.jsx`, `2` `.js`), live HTTP `200` on `/manifest.webmanifest` (`application/manifest+json`), `/sw.js` (`application/javascript`), all 5 PWA icons, and `/api/health`; verified `/api/matches/demo/summary` degraded cleanly before G2 backend landed |
+| Day 5 (G1 & G2) | Backend Redis Pub/Sub fan-out (G1) & grounded innings summary (G2) | `server/src/config/redis.js`, `server/src/models/InningsSummary.js`, `server/src/services/summaryService.js`, updated `wsHub.js`, `aiService.js`, `simulator.js`, `routes/matches.js`, `app.js`, `server.js`, `inMemoryStore.js`, `env.js`, `seed.js`, `summary.test.js`, `redisFanout.test.js`, `miniRedisServer.js`, and `verifyRedisFanout.js` | Caught & fixed `ioredis` v6 `HELLO 3` RESP2 negotiation in `miniRedisServer.js` and concurrent `inFlightKeys` race in `summaryService.js` (upgraded to `inFlightPromises` `Map`); verified `npm test` (`47/47` pass), 2-instance `verifyRedisFanout.js` (`Instance B :5002 -> Instance A :5001`, `12.50ms`, `0` duplicates), `npm run test:load` (`50/50`, `max=11.55ms`); documented Render Free single-instance production caveat honestly |

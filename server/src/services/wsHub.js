@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Ball } from '../models/Ball.js';
 
@@ -71,6 +72,8 @@ export function createWsHub(httpServer, options = {}) {
     heartbeatMs = DEFAULT_HEARTBEAT_MS,
     findBallsSince = defaultFindBallsSince,
     publisher = null,
+    redisAdapter = null,
+    instanceId = redisAdapter?.instanceId || crypto.randomUUID(),
     logger = console,
   } = options;
 
@@ -80,11 +83,15 @@ export function createWsHub(httpServer, options = {}) {
 
   function addClientToRoom(clientState) {
     let room = rooms.get(clientState.matchId);
+    const isFirstLocalClient = !room;
     if (!room) {
       room = new Set();
       rooms.set(clientState.matchId, room);
     }
     room.add(clientState);
+    if (isFirstLocalClient && redisAdapter?.enabled) {
+      void redisAdapter.subscribeMatch(clientState.matchId);
+    }
   }
 
   function removeClient(clientState) {
@@ -94,6 +101,9 @@ export function createWsHub(httpServer, options = {}) {
     room.delete(clientState);
     if (room.size === 0) {
       rooms.delete(clientState.matchId);
+      if (redisAdapter?.enabled) {
+        void redisAdapter.unsubscribeMatch(clientState.matchId);
+      }
     }
   }
 
@@ -278,48 +288,117 @@ export function createWsHub(httpServer, options = {}) {
     return delivered;
   }
 
-  function broadcastChat(matchId, message) {
-    return broadcastEvent(matchId, {
+  function publishRemoteIfEnabled(matchId, eventFrame, fromRemote = false) {
+    if (!fromRemote && redisAdapter?.enabled) {
+      void redisAdapter.publishEvent(matchId, eventFrame);
+    }
+  }
+
+  function broadcastChat(matchId, message, { fromRemote = false } = {}) {
+    const frame = {
       type: 'chat',
       matchId,
       message,
-    });
+    };
+    const delivered = broadcastEvent(matchId, frame);
+    publishRemoteIfEnabled(matchId, frame, fromRemote);
+    return delivered;
   }
 
-  function broadcastLeaderboard(matchId, leaderboard) {
-    return broadcastEvent(matchId, {
+  function broadcastLeaderboard(matchId, leaderboard, { fromRemote = false } = {}) {
+    const frame = {
       type: 'leaderboard',
       matchId,
       leaderboard,
-    });
+    };
+    const delivered = broadcastEvent(matchId, frame);
+    publishRemoteIfEnabled(matchId, frame, fromRemote);
+    return delivered;
   }
 
-  function broadcastCommentary(matchId, seq, commentary) {
-    return broadcastEvent(matchId, {
+  function broadcastCommentary(matchId, seq, commentary, { fromRemote = false } = {}) {
+    const frame = {
       type: 'commentary',
       matchId,
       seq,
       commentary,
-    });
+    };
+    const delivered = broadcastEvent(matchId, frame);
+    publishRemoteIfEnabled(matchId, frame, fromRemote);
+    return delivered;
   }
 
-  function broadcastLiveUpdate(matchId, update) {
-    return broadcastEvent(matchId, {
+  function broadcastLiveUpdate(matchId, update, { fromRemote = false } = {}) {
+    const frame = {
       type: 'live_update',
       matchId,
       update,
-    });
+    };
+    const delivered = broadcastEvent(matchId, frame);
+    publishRemoteIfEnabled(matchId, frame, fromRemote);
+    return delivered;
+  }
+
+  function broadcastSummary(matchId, summaryPayload, { fromRemote = false } = {}) {
+    const frame = {
+      type: 'summary',
+      matchId,
+      innings: Number(summaryPayload?.innings) === 2 ? 2 : 1,
+      summary: String(summaryPayload?.summary || ''),
+      highlights: Array.isArray(summaryPayload?.highlights)
+        ? summaryPayload.highlights.slice(0, 3)
+        : [],
+      ...(summaryPayload?.scoreSnapshot ? { scoreSnapshot: summaryPayload.scoreSnapshot } : {}),
+      ...(summaryPayload?.source ? { source: summaryPayload.source } : {}),
+      createdAt: summaryPayload?.createdAt || new Date().toISOString(),
+    };
+    const delivered = broadcastEvent(matchId, frame);
+    publishRemoteIfEnabled(matchId, frame, fromRemote);
+    return delivered;
   }
 
   /**
-   * G1 scaling hook: defaults to local in-memory room fan-out.
-   * On Day 5, a Redis Pub/Sub publisher can be injected here without altering rooms logic.
+   * G1 scaling hook:
+   * - Always fans out immediately to local connected sockets (sub-second local latency).
+   * - When Redis adapter is active, publishes the frame with `originInstanceId` so sibling
+   *   Node instances deliver to their local clients without duplicating frames on origin.
    */
-  function publishBall(matchId, payload) {
+  function publishBall(matchId, payload, { fromRemote = false } = {}) {
     if (typeof publisher === 'function') {
       return publisher(matchId, payload);
     }
-    return broadcastBall(matchId, payload);
+    const delivered = broadcastBall(matchId, payload);
+    if (!fromRemote && redisAdapter?.enabled) {
+      const frame = buildBallWireFrame({ matchId, payload, isReplay: false });
+      if (Number.isInteger(frame.seq)) {
+        void redisAdapter.publishEvent(matchId, frame);
+      }
+    }
+    return delivered;
+  }
+
+  if (redisAdapter && typeof redisAdapter.setMessageHandler === 'function') {
+    redisAdapter.setMessageHandler((matchId, envelope) => {
+      if (!envelope || envelope.originInstanceId === instanceId) {
+        return;
+      }
+      const event = envelope.event;
+      if (!event || typeof event !== 'object') return;
+
+      if (event.type === 'ball') {
+        broadcastBall(matchId, event);
+      } else if (event.type === 'chat' && event.message) {
+        broadcastChat(matchId, event.message, { fromRemote: true });
+      } else if (event.type === 'summary') {
+        broadcastSummary(matchId, event, { fromRemote: true });
+      } else if (event.type === 'commentary') {
+        broadcastCommentary(matchId, event.seq, event.commentary, { fromRemote: true });
+      } else if (event.type === 'leaderboard' && Array.isArray(event.leaderboard)) {
+        broadcastLeaderboard(matchId, event.leaderboard, { fromRemote: true });
+      } else if (event.type === 'live_update' && event.update) {
+        broadcastLiveUpdate(matchId, event.update, { fromRemote: true });
+      }
+    });
   }
 
   function getStats() {
@@ -329,7 +408,13 @@ export function createWsHub(httpServer, options = {}) {
       perMatch[matchId] = room.size;
       totalClients += room.size;
     }
-    return { rooms: rooms.size, totalClients, perMatch };
+    return {
+      instanceId,
+      redisEnabled: Boolean(redisAdapter?.enabled),
+      rooms: rooms.size,
+      totalClients,
+      perMatch,
+    };
   }
 
   async function close() {
@@ -347,14 +432,23 @@ export function createWsHub(httpServer, options = {}) {
     await new Promise((resolve) => {
       wss.close(() => resolve());
     });
+
+    if (redisAdapter && typeof redisAdapter.close === 'function') {
+      await redisAdapter.close();
+    }
   }
 
   return {
+    instanceId,
+    get redisEnabled() {
+      return Boolean(redisAdapter?.enabled);
+    },
     broadcastBall,
     broadcastChat,
     broadcastLeaderboard,
     broadcastCommentary,
     broadcastLiveUpdate,
+    broadcastSummary,
     publishBall,
     getStats,
     close,

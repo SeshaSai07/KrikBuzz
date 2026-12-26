@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { loadEnv } from '../config/env.js';
 import { connectDB, disconnectDB } from '../config/db.js';
-import { Ball, ChatMessage, Match, Prediction, User } from '../models/index.js';
+import { Ball, ChatMessage, InningsSummary, Match, Prediction, User } from '../models/index.js';
 
 const BCRYPT_SALT_ROUNDS = 10;
 
@@ -89,6 +89,7 @@ async function runSeed() {
       Ball.syncIndexes(),
       Prediction.syncIndexes(),
       ChatMessage.syncIndexes(),
+      InningsSummary.syncIndexes(),
     ]);
 
     await ensureDemoMatch();

@@ -1,12 +1,14 @@
 import http from 'node:http';
 import { loadEnv } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
+import { createRedisAdapter, resolveInstanceId } from './config/redis.js';
 import { createApp } from './app.js';
 import { Ball } from './models/Ball.js';
 import { createWsHub } from './services/wsHub.js';
 import { createSimulator } from './services/simulator.js';
 import { createScoringService } from './services/scoring.js';
 import { createAiService } from './services/aiService.js';
+import { createSummaryService } from './services/summaryService.js';
 import { createChatRateLimiter } from './middleware/chatRateLimit.js';
 import { createInMemoryStore } from './services/inMemoryStore.js';
 import { createLiveUpdatesStore } from './routes/liveUpdates.js';
@@ -22,12 +24,21 @@ async function bootstrap() {
     ? null
     : await createInMemoryStore({ isProduction: env.isProduction });
 
+  const instanceId = resolveInstanceId(env.instanceId);
+  const redisAdapter = await createRedisAdapter({
+    redisUrl: env.redisUrl,
+    instanceId,
+    logger: console,
+  });
+
   // Create HTTP server first so wsHub can attach upgrade handling on /ws.
   let appRef;
   const server = http.createServer((req, res) => appRef(req, res));
 
   const wsHub = createWsHub(server, {
     heartbeatMs: 30000,
+    redisAdapter,
+    instanceId,
     ...(memoryStore ? { findBallsSince: memoryStore.findBallsSince } : {}),
     logger: console,
   });
@@ -38,6 +49,19 @@ async function bootstrap() {
   const aiService = createAiService({
     apiKey: env.geminiApiKey,
     model: env.geminiModel,
+    logger: console,
+  });
+  const summaryService = createSummaryService({
+    ...(memoryStore
+      ? {
+          summaryRepo: memoryStore.summaryRepo,
+          matchRepo: memoryStore.matchRepo,
+        }
+      : {}),
+    aiService,
+    onSummaryCreated: (matchId, summaryDoc) => {
+      wsHub.broadcastSummary(matchId, summaryDoc);
+    },
     logger: console,
   });
   const chatRateLimiter = createChatRateLimiter({
@@ -95,6 +119,9 @@ async function bootstrap() {
       }
       void maybeGenerateAutoLiveUpdate(matchId, 'over_complete');
     },
+    onInningsComplete: async (matchId, innings, context) => {
+      await summaryService.ensureInningsSummary(matchId, innings, context);
+    },
     onCommentaryRequest: async (matchId, savedBall) => {
       const commentary = await aiService.generateBallCommentary(savedBall);
       if (commentary && commentary !== savedBall.commentary) {
@@ -128,6 +155,7 @@ async function bootstrap() {
     onChatMessage: (matchId, message) => wsHub.broadcastChat(matchId, message),
     liveUpdatesStore,
     onLiveUpdate: (matchId, update) => wsHub.broadcastLiveUpdate(matchId, update),
+    summaryService,
     simulator,
   });
 
@@ -135,7 +163,7 @@ async function bootstrap() {
     console.log(
       `[server] Krikbuzz Live API listening on http://0.0.0.0:${env.port} (db: ${
         dbConnection ? 'mongodb' : 'in-memory'
-      })`
+      }, redis: ${wsHub.redisEnabled ? 'connected' : 'in-memory'}, instanceId: ${instanceId})`
     );
     console.log(`[server] WebSocket replay hub listening at ws://0.0.0.0:${env.port}/ws`);
     console.log(`[server] CORS allowed origins: ${env.corsOrigins.join(', ')}`);

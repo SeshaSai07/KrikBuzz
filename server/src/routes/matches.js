@@ -62,12 +62,13 @@ export function createMongooseMatchRepo(MatchModel = Match, BallModel = Ball) {
   };
 }
 
-const VALID_SIMULATE_ACTIONS = new Set(['step', 'start', 'stop', 'status']);
+const VALID_SIMULATE_ACTIONS = new Set(['step', 'start', 'stop', 'status', 'complete_innings']);
 
 export function createMatchesRouter({
   requireAuth,
   matchRepo = createMongooseMatchRepo(),
   simulator = null,
+  summaryService = null,
 }) {
   const router = Router();
 
@@ -111,8 +112,29 @@ export function createMatchesRouter({
     }
   });
 
+  // Public G2 endpoint: returns { summaries: [...] } (empty array before first innings ends; 404 only if match missing).
+  router.get('/:id/summary', async (req, res, next) => {
+    try {
+      const matchId = req.params.id;
+      const match =
+        typeof matchRepo.findMatchById === 'function'
+          ? await matchRepo.findMatchById(matchId)
+          : null;
+      if (!match) {
+        return res.status(404).json({ error: `Match "${matchId}" not found` });
+      }
+      if (!summaryService || typeof summaryService.getSummaries !== 'function') {
+        return res.status(200).json({ summaries: [] });
+      }
+      const summaries = await summaryService.getSummaries(matchId);
+      return res.status(200).json({ summaries });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   // Admin-only trigger (401 unauthenticated, 403 fan).
-  // Supports optional { action: "step" | "start" | "stop" | "status", intervalMs }.
+  // Supports optional { action: "step" | "start" | "stop" | "status" | "complete_innings", intervalMs }.
   router.post('/:id/simulate', requireAuth, requireRole('admin'), async (req, res, next) => {
     const matchId = req.params.id;
     const requestedBy = { id: req.user.id, role: req.user.role };
@@ -121,7 +143,8 @@ export function createMatchesRouter({
 
     if (!VALID_SIMULATE_ACTIONS.has(action)) {
       return res.status(400).json({
-        error: 'Invalid simulate action. Expected one of: step, start, stop, status',
+        error:
+          'Invalid simulate action. Expected one of: step, start, stop, status, complete_innings',
       });
     }
 
@@ -148,6 +171,22 @@ export function createMatchesRouter({
       if (action === 'status') {
         const status = simulator.getStatus(matchId);
         return res.status(200).json({ status: 'ok', matchId, simulator: status, requestedBy });
+      }
+
+      if (action === 'complete_innings' && typeof simulator.completeInnings === 'function') {
+        const result = await simulator.completeInnings(matchId);
+        let summaries = [];
+        if (summaryService && typeof summaryService.ensureInningsSummary === 'function') {
+          await summaryService.ensureInningsSummary(matchId, result.innings);
+          summaries = await summaryService.getSummaries(matchId);
+        }
+        return res.status(200).json({
+          status: 'innings_completed',
+          matchId,
+          ...result,
+          summaries,
+          requestedBy,
+        });
       }
 
       const result = await simulator.step(matchId);

@@ -85,5 +85,6 @@ export function loadEnv({ requireDb = true, allowMissingSecrets = false } = {}) 
     geminiApiKey: process.env.GEMINI_API_KEY?.trim() || '',
     geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-helium',
     redisUrl: process.env.REDIS_URL?.trim() || '',
+    instanceId: process.env.INSTANCE_ID?.trim() || '',
   });
 }

@@ -4,12 +4,17 @@ import {
   answerQuestionDeterministically,
   isUnanswerableQuestion,
 } from './matchStats.js';
+import {
+  buildFallbackInningsSummary,
+  normalizeThreeHighlights,
+} from './summaryService.js';
 
 const DEFAULT_MODEL = 'gemini-helium';
 const DEFAULT_COMMENTARY_TIMEOUT_MS = 4500;
 const DEFAULT_MODERATION_TIMEOUT_MS = 4000;
 const DEFAULT_ASK_TIMEOUT_MS = 7000;
 const DEFAULT_LIVE_UPDATE_TIMEOUT_MS = 10000;
+const DEFAULT_SUMMARY_TIMEOUT_MS = 5500;
 
 // Deterministic zero-latency blocklist catches obvious abuse/threats before spending Gemini quota.
 const BLOCKLIST_PATTERNS = [
@@ -157,6 +162,22 @@ const LIVE_UPDATE_SCHEMA = {
   required: ['headline', 'momentumTag', 'summary', 'keyHighlights', 'tacticalNote'],
 };
 
+const INNINGS_SUMMARY_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: {
+      type: 'string',
+      description: 'Concise 1-2 sentence innings recap grounded strictly in INNINGS_STATS.',
+    },
+    highlights: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Exactly 3 short factual highlights (top scorer, leading bowler/wickets, boundaries/scoring rate).',
+    },
+  },
+  required: ['summary', 'highlights'],
+};
+
 /**
  * Creates a server-side Google Gemini wrapper powered by @google/genai Interactions API.
  * Uses `ai.interactions.create` with `store: false` and `gemini-helium` by default.
@@ -172,6 +193,7 @@ export function createAiService(options = {}) {
     moderationTimeoutMs = DEFAULT_MODERATION_TIMEOUT_MS,
     askTimeoutMs = DEFAULT_ASK_TIMEOUT_MS,
     liveUpdateTimeoutMs = DEFAULT_LIVE_UPDATE_TIMEOUT_MS,
+    summaryTimeoutMs = DEFAULT_SUMMARY_TIMEOUT_MS,
     logger = console,
   } = options;
 
@@ -485,6 +507,48 @@ export function createAiService(options = {}) {
     };
   }
 
+  /**
+   * G2: Grounded AI innings summary + exactly 3 highlights.
+   * Immediately falls back to deterministic template if key is missing, rate-limited (429), or timed out.
+   */
+  async function generateInningsSummary(stats, innings = 1) {
+    const inn = Number(innings) === 2 ? 2 : 1;
+    const fallback = buildFallbackInningsSummary(stats, inn);
+
+    const raw = await callGemini({
+      systemInstruction:
+        'Summarize this completed cricket innings in 1-2 crisp sentences and provide EXACTLY 3 factual bullet highlights using ONLY INNINGS_STATS JSON. Never invent players, venues, weather, or match winners. Reply with JSON matching the schema.',
+      prompt: `INNINGS_STATS: ${JSON.stringify(stats)}`,
+      timeoutMs: summaryTimeoutMs,
+      jsonMode: true,
+      schema: INNINGS_SUMMARY_SCHEMA,
+      maxOutputTokens: 260,
+      thinkingLevel: 'minimal',
+      throwOnError: false,
+    });
+
+    if (!raw) {
+      return fallback;
+    }
+
+    try {
+      const parsed = JSON.parse(stripJsonFences(raw));
+      const summary = String(parsed?.summary || '').trim();
+      if (!summary) {
+        return fallback;
+      }
+      return {
+        innings: inn,
+        summary,
+        highlights: normalizeThreeHighlights(parsed?.highlights, fallback.highlights),
+        source: 'gemini',
+      };
+    } catch {
+      logger.warn('[aiService] Failed to parse Gemini innings summary JSON — using deterministic fallback');
+      return fallback;
+    }
+  }
+
   return {
     isConfigured,
     model,
@@ -492,6 +556,7 @@ export function createAiService(options = {}) {
     moderateChat,
     askMatch,
     generateLiveMatchUpdate,
+    generateInningsSummary,
   };
 }
 
@@ -511,4 +576,8 @@ export async function askMatch(question, stats) {
 
 export async function generateLiveMatchUpdate(stats, context) {
   return defaultAiService.generateLiveMatchUpdate(stats, context);
+}
+
+export async function generateInningsSummary(stats, innings) {
+  return defaultAiService.generateInningsSummary(stats, innings);
 }

@@ -191,6 +191,7 @@ export function createSimulator({
   store = createMongooseSimulatorStore(),
   onBall = () => {},
   onOverComplete = null,
+  onInningsComplete = null,
   onCommentaryRequest = null,
   defaultIntervalMs = DEFAULT_INTERVAL_MS,
   outcomePicker = pickOutcome,
@@ -284,6 +285,25 @@ export function createSimulator({
         );
       }
 
+      // Trigger idempotent G2 innings summary asynchronously when the innings completes.
+      const oversLimit = Number(updatedMatch.oversLimit ?? 20);
+      const maxLegalBalls = oversLimit * 6;
+      const inningsEnded =
+        scoreboard.wickets >= 10 || scoreboard.legalBalls >= maxLegalBalls;
+      if (inningsEnded && typeof onInningsComplete === 'function') {
+        void Promise.resolve(
+          onInningsComplete(matchId, savedBall.innings, {
+            balls: combinedBalls,
+            match: updatedMatch,
+            scoreboard,
+          })
+        ).catch((err) => {
+          logger.error(
+            `[simulator] Innings summary hook failed for "${matchId}" inn=${savedBall.innings}: ${err.message}`
+          );
+        });
+      }
+
       // Fire-and-forget AI commentary generation strictly AFTER ball fan-out.
       if (typeof onCommentaryRequest === 'function') {
         void Promise.resolve(onCommentaryRequest(matchId, savedBall)).catch((err) => {
@@ -294,7 +314,7 @@ export function createSimulator({
       }
 
       loop.lastError = null;
-      return { ball: savedBall, scoreboard, seq: savedBall.seq };
+      return { ball: savedBall, scoreboard, seq: savedBall.seq, inningsEnded };
     } catch (error) {
       loop.lastError = error.message;
       // Duplicate seq write is rejected by Mongo's unique index; never broadcast a duplicate.
@@ -379,8 +399,40 @@ export function createSimulator({
     };
   }
 
+  /**
+   * Admin/test helper: deterministically advances the current innings until it completes
+   * (10 wickets or oversLimit reached) so G2 innings summaries can be tested cleanly.
+   */
+  async function completeInnings(matchId = 'demo') {
+    const maxSafetySteps = 200;
+    let lastResult = null;
+    let steps = 0;
+
+    for (let i = 0; i < maxSafetySteps; i += 1) {
+      const result = await step(matchId);
+      lastResult = result;
+      steps += 1;
+      if (result.inningsEnded) {
+        return {
+          innings: result.ball.innings,
+          seq: result.seq,
+          scoreboard: result.scoreboard,
+          steps,
+        };
+      }
+    }
+
+    return {
+      innings: lastResult?.ball?.innings ?? 1,
+      seq: lastResult?.seq ?? 0,
+      scoreboard: lastResult?.scoreboard ?? null,
+      steps,
+    };
+  }
+
   return {
     step,
+    completeInnings,
     start,
     stop,
     stopAll,

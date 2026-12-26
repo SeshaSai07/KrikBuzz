@@ -65,6 +65,7 @@ export function createApp({
   onChatMessage,
   liveUpdatesStore,
   onLiveUpdate,
+  summaryService = null,
   simulator = null,
   logger = console,
 } = {}) {
@@ -106,15 +107,16 @@ export function createApp({
           'GET /api/matches/:id/leaderboard',
           'POST /api/matches/:id/chat',
           'POST /api/matches/:id/ask',
+          'GET /api/matches/:id/summary',
         ],
       });
     });
   }
 
-  // Day 1, Day 2 & Day 3 REST API contract routes
+  // Day 1, Day 2, Day 3 & Day 5 REST API contract routes
   app.use('/api/health', createHealthRouter());
   app.use('/api/auth', createAuthRouter({ jwtSecret: effectiveJwtSecret, jwtExpiresIn, userRepo }));
-  app.use('/api/matches', createMatchesRouter({ requireAuth, matchRepo, simulator }));
+  app.use('/api/matches', createMatchesRouter({ requireAuth, matchRepo, simulator, summaryService }));
   app.use(
     '/api/matches',
     createPredictionsRouter({ requireAuth, matchRepo, predictionRepo, scoringService })

@@ -33,6 +33,7 @@ export async function createInMemoryStore({ isProduction = false } = {}) {
   const predictions = [];
   const predictionKeys = new Set();
   const chatMessages = [];
+  const summariesByKey = new Map();
 
   matchesById.set(DEMO_MATCH.matchId, { ...DEMO_MATCH, createdAt: new Date() });
   ballsByMatch.set(DEMO_MATCH.matchId, []);
@@ -245,6 +246,32 @@ export async function createInMemoryStore({ isProduction = false } = {}) {
     },
   };
 
+  const summaryRepo = {
+    async findByMatch(matchId) {
+      return [...summariesByKey.values()]
+        .filter((s) => s.matchId === matchId)
+        .sort((a, b) => a.innings - b.innings)
+        .map((s) => ({ ...s, highlights: [...s.highlights] }));
+    },
+    async findByMatchAndInnings(matchId, innings) {
+      const item = summariesByKey.get(`${matchId}:${innings}`);
+      return item ? { ...item, highlights: [...item.highlights] } : null;
+    },
+    async saveSummary(doc) {
+      const key = `${doc.matchId}:${doc.innings}`;
+      if (summariesByKey.has(key)) {
+        throw duplicateKeyError(`Summary already exists for ${key}`);
+      }
+      const saved = {
+        ...doc,
+        highlights: [...doc.highlights],
+        createdAt: doc.createdAt instanceof Date ? doc.createdAt : new Date(),
+      };
+      summariesByKey.set(key, saved);
+      return { ...saved, highlights: [...saved.highlights] };
+    },
+  };
+
   return {
     userRepo,
     matchRepo,
@@ -252,6 +279,7 @@ export async function createInMemoryStore({ isProduction = false } = {}) {
     predictionRepo,
     scoringDeps,
     chatRepo,
+    summaryRepo,
     findBallsSince: (matchId, since) => matchRepo.findBallsSince(matchId, since),
     updateBallCommentary: (matchId, seq, commentary) =>
       simulatorStore.updateBallCommentary(matchId, seq, commentary),
