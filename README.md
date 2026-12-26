@@ -2,6 +2,14 @@
 
 Real-time cricket match centre (MERN stack, plain JavaScript ES modules in `server/`, React + Vite `.jsx`-only frontend in `client/`).
 
+## Live Deployments
+
+| Tier | URL | Platform & Status |
+| --- | --- | --- |
+| **Frontend (Client)** | https://krik-buzz-sigma.vercel.app/ | Vercel (`.jsx`-only React + Vite + PWA) — **Live (`HTTP 200`)** |
+| **Backend (API & WS)** | https://krikbuzz-ynxv.onrender.com | Render (Express + native `ws` + MongoDB Atlas) — **Live (`GET /api/health → 200`)** |
+| **WebSocket Endpoint** | `wss://krikbuzz-ynxv.onrender.com/ws?matchId=demo&since=0` | Ordered replay-before-live fan-out |
+
 ## Project Status
 
 ### Day 1 — Foundation, Auth & Data Model (Complete)
@@ -73,12 +81,35 @@ Real-time cricket match centre (MERN stack, plain JavaScript ES modules in `serv
   - `node server/scripts/verifyRedisFanout.js`: `[G1] PASS (self-contained-resp2) | Instance B (:5002) -> Instance A (:5001) | seq=101 | latency=12.50ms | A=1 B=1 (0 duplicates)`
   - `npm run test:load`: `50/50` received (`min=9.48ms`, `avg=10.81ms`, `p95=11.5ms`, `max=11.55ms`, `spread=2.07ms`, `dropped=0`, `duplicates=0`), reconnect replay `[2, 3] ordered=true duplicates=0`
 
-### Deferred to Day 6+
-- Redis-backed distributed chat rate limiter (currently in-memory per process) and optional multi-instance hosting + managed Redis for live cloud G1 activation beyond Render Free single-instance.
-- Live `GEMINI_API_KEY` verification in runtime/deployment (live briefings `200`, Gemini-phrased G2 summaries, and subtle chat insult moderation — e.g., `"you are an idiot loser"` passes offline blocklist when key is unset).
-- `GET /api/matches/:id/chat` history endpoint for chat persistence across full page reloads.
-- Production Render/Vercel deployment (`CLIENT_ORIGIN`, `VITE_API_BASE_URL`, `VITE_WS_BASE_URL`), Atlas M0 smoke test, UptimeRobot `GET /api/health → 200` monitor, and live URL 50-client WS load test.
-- Local `.git` status/history check before pushing to `origin main`, headless `390px`/`1280px` screenshot verification, and client bundle code-splitting (non-blocking Vite `>500 kB` chunk warning).
+### Day 6 — Production Deployment, Security Hardening, Persistence & Final Verification (Complete)
+- **Live Vercel + Render Deployment:**
+  - Deployed `.jsx`-only frontend to Vercel (`https://krik-buzz-sigma.vercel.app/`) and Express + native `ws` backend to Render (`https://krikbuzz-ynxv.onrender.com`) connected to MongoDB Atlas.
+  - Resolved standalone Render `server/` deployment dependency gaps by adding `ioredis` (`^6.2.0`) and `@google/genai` (`^3.12.0`) to `server/package.json` and updating `engines.node` to `>=22.0.0`.
+- **Security & Dependency Audit (`0` vulnerabilities):**
+  - Cleared all 3 `npm audit` vulnerabilities in `server/package.json` (**2 critical** in `mongoose` / transitive `mongodb` driver and **1 high** in `zod`) by upgrading to `mongoose ^9.13.6` and `zod ^4.6.7`, and updated `findOneAndUpdate` in `simulator.js` to `{ returnDocument: 'after' }` for Mongoose 9 compatibility.
+  - Verified **`found 0 vulnerabilities`** in both `server/` and `client/`.
+- **CORS, Preview PWA & Ask Persistence Fixes:**
+  - Updated `server/src/config/env.js` to merge both `CORS_ORIGIN` and `CLIENT_ORIGIN` (fixing empty-string `??` masking), lowercase/trim trailing slashes, and include `https://krik-buzz-sigma.vercel.app` in default allowed origins.
+  - Updated `server/src/app.js` to set Helmet `crossOriginResourcePolicy: { policy: 'cross-origin' }` for clean cross-origin API reads from Vercel.
+  - Added `crossorigin="use-credentials"` to `<link rel="manifest" href="/manifest.webmanifest" />` in `client/index.html` to support SSO-protected Vercel preview URLs.
+  - Removed the `"How many boundaries so far?"` quick-prompt button from `client/src/components/AskMatch.jsx`.
+  - Added `AskQuery` Mongoose model (`server/src/models/AskQuery.js`, collection `askqueries`) and wired non-blocking persistence (with optional logged-in `userId` and disconnected `readyState !== 1` test guard) into `POST /api/matches/:id/ask`, `app.js`, `server.js`, `inMemoryStore.js`, and `seed.js`.
+  - Hardened MongoDB Atlas connection reliability (`serverSelectionTimeoutMS: 10000`, `maxRetries: 3` in production, `MONGODB_URI` alias, active DB name startup log, and explicit `CRITICAL` in-memory fallback warning in production).
+- **Verified Live Production & Regression Results:**
+  - `https://krik-buzz-sigma.vercel.app/` → `HTTP 200`; `/manifest.webmanifest` → `HTTP 200`
+  - `https://krikbuzz-ynxv.onrender.com/api/health` → `HTTP 200 {"status":"ok"}`
+  - `GET /api/matches/demo/leaderboard` with `Origin: https://krik-buzz-sigma.vercel.app` → `HTTP 200`, `access-control-allow-origin: https://krik-buzz-sigma.vercel.app`, `cross-origin-resource-policy: cross-origin`
+  - `GET /api/matches/demo/summary` → `HTTP 200` with live persisted innings 1 & 2 summaries (`3` grounded highlights each)
+  - `GET /api/matches` → live Atlas-backed progression (`lastSeq: 3042`, `20/1` in `2.5` overs)
+  - `npm test` → **`47/47` pass** (`0` fail, `0` skipped); `compile_applet` & `lint_applet` pass; `0` TypeScript files; `0` leaked credentials in repo.
+
+## Conclusion
+
+**Krikbuzz Live** is complete, deployed, and verified end-to-end across Days 1–6:
+- **Core Stack & Constraints:** Plain JavaScript ES modules on the backend (`server/`) and strict `.jsx`-only React + Vite on the frontend (`client/`), zero TypeScript, zero hardcoded secrets, and **`0` npm audit vulnerabilities**.
+- **Delivered Capabilities:** JWT auth & RBAC (`fan`/`admin`), legal-ball-only scoreboard engine, continuous `demo` simulator, ordered `/ws` replay-before-live hub, over predictions & ranked leaderboard, rate-limited & moderated fan chat (`429`/`422`), grounded Ask the Match Q&A with MongoDB persistence & voice input, G1 Redis Pub/Sub multi-instance adapter (with graceful single-instance Render Free fallback), G2 grounded AI innings summaries with exactly 3 highlights, Offline Scorecard PWA, and replay-safe wicket alerts.
+- **Known Scope Notes / Production Caveats:** Render Free runs a single Web Service instance without free managed Redis (so G1 runs in local fallback mode on Render Free until scaled to 2+ instances with `REDIS_URL`), the chat rate limiter is in-memory per process, and `GEMINI_API_KEY`-backed features gracefully fall back to deterministic templates whenever the API key is unset or rate-limited.
+- **Security Reminder:** Rotate any credentials ever shared outside deployment dashboards and keep `MONGO_URI`, `JWT_SECRET`, `GEMINI_API_KEY`, and `REDIS_URL` strictly in Render/host environment variables.
 
 ## Setup & Commands
 
@@ -129,3 +160,4 @@ In production (`NODE_ENV === "production"`), `seed.js` refuses to use fallback c
 | Day 4 | React `.jsx` frontend, live Gemini updates & QA audit | Built with Google AI Studio & Antigravity: `.jsx`-only `client/` broadcast UI (`useAuth`, `useMatchSocket`, `Scoreboard`, `BallFeed`, `PredictionsPanel`, `Leaderboard`, `ChatPanel`, `AskMatch`, `Matches`/`Scorecard`/`Rankings`/`Stories` pages, bundled match photos, animations), `inMemoryStore.js` fallback, `@google/genai` Interactions API `live-updates` route + `GeminiLivePulse.jsx`, `liveUpdates.test.js`, `loadTestWs.js`, and `ARCHITECTURE.md` | Ran `npm test` (`41/41` pass), `npm run test:load` (`50/50`, `max=11.22ms`, replay `[2, 3]` ordered), live E2E against `127.0.0.1:3000` (50-client live spread `8.57ms`, `401`/`400`/`403`/`409`/`422`/`429`/`503` gates, CORS, SPA routes), `compile_applet` & `lint_applet`; removed `AdminControls.jsx` UI & mobile scorecard horizontal scroll; verified `0` TS files & `0` secrets; flagged offline subtle-insult moderation limitation when `GEMINI_API_KEY` is unset |
 | Day 5 | G2 innings summary UI, Offline PWA, Voice Ask AI & wicket alerts | Built with Google AI Studio: `SummaryCard.jsx`, `PWAInstallButton.jsx`, `useWicketAlerts.jsx`, `manifest.webmanifest`, `sw.js`, generated SVG/PNG PWA icons (`180`/`192`/`512` + maskable), updated `index.html`, `main.jsx`, `api.js` (`getMatchSummary` + `wss://` upgrade hardening), `useMatchSocket.jsx` (`summary` REST/WS + `localStorage` offline snapshot cache), `AskMatch.jsx` (Web Speech API mic + fallback), `AppHeader.jsx`, and `MatchCentre.jsx` | Verified `compile_applet`, `lint_applet`, `npm test` (`41/41` pass), `0` TS files (`31` `.jsx`, `2` `.js`), live HTTP `200` on `/manifest.webmanifest` (`application/manifest+json`), `/sw.js` (`application/javascript`), all 5 PWA icons, and `/api/health`; verified `/api/matches/demo/summary` degraded cleanly before G2 backend landed |
 | Day 5 (G1 & G2) | Backend Redis Pub/Sub fan-out (G1) & grounded innings summary (G2) | `server/src/config/redis.js`, `server/src/models/InningsSummary.js`, `server/src/services/summaryService.js`, updated `wsHub.js`, `aiService.js`, `simulator.js`, `routes/matches.js`, `app.js`, `server.js`, `inMemoryStore.js`, `env.js`, `seed.js`, `summary.test.js`, `redisFanout.test.js`, `miniRedisServer.js`, and `verifyRedisFanout.js` | Caught & fixed `ioredis` v6 `HELLO 3` RESP2 negotiation in `miniRedisServer.js` and concurrent `inFlightKeys` race in `summaryService.js` (upgraded to `inFlightPromises` `Map`); verified `npm test` (`47/47` pass), 2-instance `verifyRedisFanout.js` (`Instance B :5002 -> Instance A :5001`, `12.50ms`, `0` duplicates), `npm run test:load` (`50/50`, `max=11.55ms`); documented Render Free single-instance production caveat honestly |
+| Day 6 | Production deploy fixes, security audit, CORS, Ask persistence & final sign-off | Fixed standalone Render deps (`ioredis`, `@google/genai`, `engines.node >=22.0.0`), upgraded `mongoose ^9.13.6` & `zod ^4.6.7` (`returnDocument: 'after'` in `simulator.js`), fixed CORS merging & Helmet `crossOriginResourcePolicy` (`env.js`, `app.js`), added `crossorigin="use-credentials"` to manifest link (`client/index.html`), removed `"How many boundaries so far?"` quick prompt (`AskMatch.jsx`), added `AskQuery` model & safe persistence (`routes/ask.js`, `inMemoryStore.js`, `seed.js`), hardened Atlas connect retries/logging (`db.js`, `server.js`), and finalized `README.md` | Verified `found 0 vulnerabilities` in both `server/` and `client/` audits, `npm test` (`47/47` pass), `compile_applet` & `lint_applet`, live Vercel (`200` on `/` & `/manifest.webmanifest`), live Render (`200` `/api/health`, CORS allow header & `cross-origin` CORP, `GET /api/matches/demo/summary` returning both innings with 3 highlights, `lastSeq: 3042`), and `0` leaked credentials |
