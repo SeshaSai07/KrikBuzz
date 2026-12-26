@@ -34,7 +34,7 @@ export async function connectDB(mongoUri, options = {}) {
   for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
     try {
       await mongoose.connect(mongoUri, {
-        serverSelectionTimeoutMS: 5000,
+        serverSelectionTimeoutMS: 10000,
       });
       logger.log(`[db] Connected to MongoDB (db: ${mongoose.connection.name})`);
       return mongoose.connection;

@@ -60,6 +60,7 @@ export function createApp({
   predictionRepo,
   scoringService,
   chatRepo,
+  askRepo,
   chatRateLimiter,
   aiService,
   onChatMessage,
@@ -131,7 +132,10 @@ export function createApp({
     '/api/matches',
     createChatRouter({ requireAuth, chatRateLimiter, aiService, chatRepo, onChatMessage })
   );
-  app.use('/api/matches', createAskRouter({ matchRepo, aiService }));
+  app.use(
+    '/api/matches',
+    createAskRouter({ matchRepo, askRepo, aiService, jwtSecret: effectiveJwtSecret, logger })
+  );
   app.use(
     '/api/matches',
     createLiveUpdatesRouter({ matchRepo, aiService, liveUpdatesStore, onLiveUpdate })

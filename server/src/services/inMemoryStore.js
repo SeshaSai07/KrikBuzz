@@ -33,6 +33,7 @@ export async function createInMemoryStore({ isProduction = false } = {}) {
   const predictions = [];
   const predictionKeys = new Set();
   const chatMessages = [];
+  const askQueries = [];
   const summariesByKey = new Map();
 
   matchesById.set(DEMO_MATCH.matchId, { ...DEMO_MATCH, createdAt: new Date() });
@@ -279,6 +280,27 @@ export async function createInMemoryStore({ isProduction = false } = {}) {
     predictionRepo,
     scoringDeps,
     chatRepo,
+    askRepo: {
+      async createAskQuery({ matchId, userId = null, question, answer, isRefusal = false }) {
+        const record = {
+          id: crypto.randomUUID(),
+          matchId,
+          userId: userId ? String(userId) : null,
+          question,
+          answer,
+          isRefusal: Boolean(isRefusal),
+          createdAt: new Date().toISOString(),
+        };
+        askQueries.push(record);
+        return { ...record };
+      },
+      async listByMatch(matchId) {
+        return askQueries
+          .filter((q) => q.matchId === matchId)
+          .slice()
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      },
+    },
     summaryRepo,
     findBallsSince: (matchId, since) => matchRepo.findBallsSince(matchId, since),
     updateBallCommentary: (matchId, seq, commentary) =>

@@ -18,7 +18,7 @@ async function bootstrap() {
   const env = loadEnv({ requireDb: false, allowMissingSecrets: true });
   const dbConnection = await connectDB(env.mongoUri, {
     allowOffline: true,
-    maxRetries: 1,
+    maxRetries: env.isProduction ? 3 : 1,
   });
   const memoryStore = dbConnection
     ? null
@@ -147,6 +147,7 @@ async function bootstrap() {
           matchRepo: memoryStore.matchRepo,
           predictionRepo: memoryStore.predictionRepo,
           chatRepo: memoryStore.chatRepo,
+          askRepo: memoryStore.askRepo,
         }
       : {}),
     scoringService,
@@ -162,7 +163,7 @@ async function bootstrap() {
   server.listen(env.port, '0.0.0.0', () => {
     console.log(
       `[server] Krikbuzz Live API listening on http://0.0.0.0:${env.port} (db: ${
-        dbConnection ? 'mongodb' : 'in-memory'
+        dbConnection ? `mongodb/${dbConnection.name}` : 'in-memory'
       }, redis: ${wsHub.redisEnabled ? 'connected' : 'in-memory'}, instanceId: ${instanceId})`
     );
     console.log(`[server] WebSocket replay hub listening at ws://0.0.0.0:${env.port}/ws`);
