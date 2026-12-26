@@ -15,7 +15,7 @@ import { createAskRouter } from './routes/ask.js';
 import { createLiveUpdatesRouter } from './routes/liveUpdates.js';
 
 function normalizeOrigin(origin) {
-  return String(origin || '').trim().replace(/\/+$/, '');
+  return String(origin || '').trim().replace(/\/+$/, '').toLowerCase();
 }
 
 function buildCorsOptions(corsOrigins) {
@@ -78,7 +78,13 @@ export function createApp({
   const corsOptions = buildCorsOptions(corsOrigins);
 
   app.disable('x-powered-by');
-  app.use(helmet({ frameguard: false, contentSecurityPolicy: false }));
+  app.use(
+    helmet({
+      frameguard: false,
+      contentSecurityPolicy: false,
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    })
+  );
   app.use(cors(corsOptions));
   app.options('*', cors(corsOptions));
   app.use(express.json({ limit: '1mb' }));

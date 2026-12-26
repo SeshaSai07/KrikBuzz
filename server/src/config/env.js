@@ -12,14 +12,23 @@ const serverEnvPath = path.resolve(__dirname, '../../.env');
 dotenv.config({ path: rootEnvPath });
 dotenv.config({ path: serverEnvPath });
 
-function parseOrigins(rawOrigins) {
-  if (!rawOrigins || !rawOrigins.trim()) {
-    return ['http://localhost:3000', 'http://localhost:5173'];
-  }
-  return rawOrigins
-    .split(',')
-    .map((origin) => origin.trim().replace(/\/+$/, ''))
+const DEFAULT_CORS_ORIGINS = [
+  'http://localhost:3000',
+  'http://localhost:5173',
+  'https://krik-buzz-sigma.vercel.app',
+];
+
+function parseOrigins(...rawOriginLists) {
+  const merged = rawOriginLists
+    .filter((value) => typeof value === 'string' && value.trim())
+    .flatMap((value) => value.split(','))
+    .map((origin) => origin.trim().replace(/\/+$/, '').toLowerCase())
     .filter(Boolean);
+
+  if (merged.length === 0) {
+    return [...DEFAULT_CORS_ORIGINS];
+  }
+  return [...new Set(merged)];
 }
 
 /**
@@ -68,10 +77,6 @@ export function loadEnv({ requireDb = true, allowMissingSecrets = false } = {}) 
   const rawAutostart = process.env.DEMO_MATCH_AUTOSTART?.trim().toLowerCase();
   const demoMatchAutostart = rawAutostart !== 'false' && rawAutostart !== '0';
 
-  // Prefer CORS_ORIGIN (spec requirement) and fall back to CLIENT_ORIGIN alias.
-  const rawCors =
-    process.env.CORS_ORIGIN ?? process.env.CLIENT_ORIGIN ?? 'http://localhost:3000,http://localhost:5173';
-
   return Object.freeze({
     nodeEnv,
     isProduction,
@@ -79,7 +84,7 @@ export function loadEnv({ requireDb = true, allowMissingSecrets = false } = {}) 
     mongoUri: process.env.MONGO_URI?.trim() || '',
     jwtSecret,
     jwtExpiresIn: process.env.JWT_EXPIRES_IN?.trim() || '7d',
-    corsOrigins: parseOrigins(rawCors),
+    corsOrigins: parseOrigins(process.env.CORS_ORIGIN, process.env.CLIENT_ORIGIN),
     simulatorIntervalMs: parsedInterval,
     demoMatchAutostart,
     geminiApiKey: process.env.GEMINI_API_KEY?.trim() || '',
