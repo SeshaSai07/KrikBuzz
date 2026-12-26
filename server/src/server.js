@@ -20,6 +20,13 @@ async function bootstrap() {
     allowOffline: true,
     maxRetries: env.isProduction ? 3 : 1,
   });
+  if (env.isProduction && !dbConnection) {
+    console.error(
+      '[server] CRITICAL: MongoDB is NOT connected in production — using temporary in-memory store! ' +
+        'Signups, predictions, chat, and Ask history will NOT be saved to Atlas. ' +
+        'Verify MONGO_URI is set in Render Environment and Atlas Network Access allows 0.0.0.0/0.'
+    );
+  }
   const memoryStore = dbConnection
     ? null
     : await createInMemoryStore({ isProduction: env.isProduction });

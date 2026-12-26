@@ -162,7 +162,7 @@ export function createMongooseSimulatorStore(MatchModel = Match, BallModel = Bal
       return MatchModel.findOneAndUpdate(
         { matchId },
         { $inc: { lastSeq: 1 } },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean();
     },
     async findBallsByMatch(matchId) {

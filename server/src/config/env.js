@@ -39,8 +39,9 @@ export function loadEnv({ requireDb = true, allowMissingSecrets = false } = {}) 
   const nodeEnv = process.env.NODE_ENV?.trim() || 'development';
   const isProduction = nodeEnv === 'production';
 
+  const mongoUri = (process.env.MONGO_URI || process.env.MONGODB_URI || '').trim();
   const missing = [];
-  if (requireDb && !process.env.MONGO_URI?.trim()) {
+  if (requireDb && !mongoUri) {
     missing.push('MONGO_URI');
   }
   if (!process.env.JWT_SECRET?.trim() && (!allowMissingSecrets || isProduction)) {
@@ -81,7 +82,7 @@ export function loadEnv({ requireDb = true, allowMissingSecrets = false } = {}) 
     nodeEnv,
     isProduction,
     port: parsedPort,
-    mongoUri: process.env.MONGO_URI?.trim() || '',
+    mongoUri,
     jwtSecret,
     jwtExpiresIn: process.env.JWT_EXPIRES_IN?.trim() || '7d',
     corsOrigins: parseOrigins(process.env.CORS_ORIGIN, process.env.CLIENT_ORIGIN),
