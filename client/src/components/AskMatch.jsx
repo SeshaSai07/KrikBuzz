@@ -6,7 +6,6 @@ const SUGGESTED_QUESTIONS = [
   'What is the current score?',
   'Who is the top scorer?',
   'Who is the top bowler?',
-  'How many boundaries so far?',
   'What is the current run rate?',
 ];
 
